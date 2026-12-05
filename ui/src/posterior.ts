@@ -21,6 +21,25 @@ export interface ScalarSummary {
   q95: number;
 }
 
+// Match the linear quantiles used by the Python diagnostics. Workbench
+// summaries all describe the displayed subset, not any undisplayed draws.
+export function summarizeDraws(
+  bundle: PosteriorBundle,
+  field: "root_age" | "gain" | "loss" | "clock_rate",
+): ScalarSummary {
+  const values = bundle.chains.flatMap((chain) => chain.map((draw) => draw[field]));
+  values.sort((a, b) => a - b);
+  const n = values.length;
+  const mean = values.reduce((a, b) => a + b, 0) / n;
+  const variance = values.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(n - 1, 1);
+  const q = (p: number) => {
+    const index = p * (n - 1);
+    const lower = Math.floor(index);
+    return values[lower] + (values[Math.ceil(index)] - values[lower]) * (index - lower);
+  };
+  return { mean, sd: Math.sqrt(variance), q05: q(0.05), q50: q(0.5), q95: q(0.95) };
+}
+
 export class PosteriorSummary {
   readonly bundle: PosteriorBundle;
   readonly trees: ParsedTree[];
@@ -58,16 +77,7 @@ export class PosteriorSummary {
 
   // Credible interval and moments for a scalar draw field.
   scalarSummary(field: "root_age" | "gain" | "loss" | "clock_rate"): ScalarSummary {
-    const values: number[] = [];
-    for (const chain of this.bundle.chains) {
-      for (const d of chain) values.push(d[field]);
-    }
-    values.sort((a, b) => a - b);
-    const n = values.length;
-    const mean = values.reduce((a, b) => a + b, 0) / n;
-    const variance = values.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(n - 1, 1);
-    const q = (p: number) => values[Math.min(n - 1, Math.floor(p * n))];
-    return { mean, sd: Math.sqrt(variance), q05: q(0.05), q50: q(0.5), q95: q(0.95) };
+    return summarizeDraws(this.bundle, field);
   }
 
   // The highest-support tree, used as the display consensus. Returns the sampled

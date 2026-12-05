@@ -1,3 +1,4 @@
+import { summarizeDraws } from "../posterior";
 import type { PosteriorBundle } from "../types";
 
 export function modelComparison(bundles: Record<string, PosteriorBundle>): HTMLElement {
@@ -19,8 +20,7 @@ export function modelComparison(bundles: Record<string, PosteriorBundle>): HTMLE
   }
   const body = table.createTBody();
   for (const [name, bundle] of Object.entries(bundles)) {
-    const ages = bundle.chains.flatMap((chain) => chain.map((draw) => draw.root_age)).sort((a, b) => a - b);
-    const quantile = (p: number) => ages[Math.floor(p * (ages.length - 1))].toFixed(0);
+    const { q05, q50, q95 } = summarizeDraws(bundle, "root_age");
     const { split_rhat, bulk_ess } = bundle.rootAgeDiagnostic;
     const row = body.insertRow();
     const label = document.createElement("th");
@@ -28,7 +28,7 @@ export function modelComparison(bundles: Record<string, PosteriorBundle>): HTMLE
     label.textContent = name;
     row.appendChild(label);
     for (const text of [
-      `${quantile(0.5)} [${quantile(0.05)}, ${quantile(0.95)}]`,
+      `${q50.toFixed(0)} [${q05.toFixed(0)}, ${q95.toFixed(0)}]`,
       split_rhat?.toFixed(2) ?? "Unavailable",
       bulk_ess.toFixed(0),
       bundle.converged ? "Recorded scalar checks passed" : "Diagnostic draws",
