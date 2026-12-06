@@ -475,12 +475,19 @@ def cmd_release(args) -> int:
 
 
 def cmd_export_workbench(args) -> int:
-    from .workbench import export_workbench
-
     bundle_dirs = {}
     for spec in args.bundle:
-        name, _, path = spec.partition("=")
+        name, separator, path = spec.partition("=")
+        if not separator or not name.strip() or not path.strip():
+            print("Expected --bundle ALIAS=PATH with a nonempty alias and path", file=sys.stderr)
+            return 2
+        if name in bundle_dirs:
+            print(f"Duplicate workbench bundle alias: {name}", file=sys.stderr)
+            return 2
         bundle_dirs[name] = path
+
+    from .workbench import export_workbench
+
     result = export_workbench(bundle_dirs, args.out, source=args.source, catalog=args.catalog)
     _print(result)
     return 0
