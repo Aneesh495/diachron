@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 
 
@@ -34,16 +35,21 @@ def render_docs(diagram_dir: str = "docs/diagrams", *, render: bool = True) -> d
         out_dir.mkdir(parents=True, exist_ok=True)
         for source in sources:
             target = out_dir / source.with_suffix(".svg").name
-            args = [renderer, "-i", str(source), "-o", str(target)]
-            config = Path("ui/puppeteer-config.json")
-            if config.is_file():
-                args.extend(["-p", str(config)])
             try:
-                result = subprocess.run(args, capture_output=True, text=True, timeout=40)
-                rendered.append({
-                    "source": source.name, "ok": result.returncode == 0 and _is_svg(target),
-                    "stderr": result.stderr.strip() if result.returncode else "",
-                })
+                with tempfile.TemporaryDirectory(dir=out_dir) as temp:
+                    fresh = Path(temp) / target.name
+                    args = [renderer, "-i", str(source), "-o", str(fresh)]
+                    config = Path("ui/puppeteer-config.json")
+                    if config.is_file():
+                        args.extend(["-p", str(config)])
+                    result = subprocess.run(args, capture_output=True, text=True, timeout=40)
+                    ok = result.returncode == 0 and _is_svg(fresh)
+                    if ok:
+                        fresh.replace(target)
+                    rendered.append({
+                        "source": source.name, "ok": ok,
+                        "stderr": (result.stderr.strip() or "Renderer did not produce a valid SVG") if not ok else "",
+                    })
             except (OSError, subprocess.TimeoutExpired) as exc:
                 rendered.append({"source": source.name, "ok": False, "stderr": str(exc)})
     return {
