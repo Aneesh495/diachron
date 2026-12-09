@@ -14,6 +14,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     build = args.build.resolve()
+    out = args.out.resolve()
+    if out == args.data.resolve() or out.is_relative_to(build):
+        parser.error('--out must not overwrite the input data or built workbench')
     template = (build / 'index.html').read_text(encoding='utf-8')
 
     def asset(reference, closing):
