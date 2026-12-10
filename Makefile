@@ -10,6 +10,7 @@ PY := .venv/bin/python
 PIP := .venv/bin/pip
 MATURIN := .venv/bin/maturin
 VENV := .venv
+PROFILE ?= full
 
 .DEFAULT_GOAL := help
 
@@ -34,7 +35,7 @@ help:
 	@echo "  demo                 bounded end-to-end demonstration"
 	@echo "  bench / stress       performance and load campaigns"
 	@echo "  docs                 render diagrams and check docs"
-	@echo "  acceptance           full campaign into a new evidence directory"
+	@echo "  acceptance           full campaign into a new evidence directory (RUN_ID required)"
 	@echo "  verify               independent verification of an evidence bundle"
 	@echo "  release              clean-checkout release packaging"
 
@@ -118,7 +119,8 @@ docs:
 
 .PHONY: acceptance
 acceptance:
-	$(PY) -m diachron.cli.main acceptance --run-id $(RUN_ID) --profile $(PROFILE) $(ACCEPTANCE_ARGS)
+	@test -n "$(RUN_ID)" || { echo "Usage: make acceptance RUN_ID=<id> [PROFILE=cpu|full]" >&2; exit 2; }
+	$(PY) -m diachron.cli.main acceptance --run-id "$(RUN_ID)" --profile "$(PROFILE)" $(ACCEPTANCE_ARGS)
 
 .PHONY: verify
 verify:
