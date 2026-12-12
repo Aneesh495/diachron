@@ -422,7 +422,14 @@ def cmd_spatial_study(args) -> int:
 def cmd_demo(args) -> int:
     from .demo import run_demo
 
-    return run_demo(out_dir=args.out)
+    try:
+        return run_demo(out_dir=args.out)
+    except OSError as exc:
+        # A file where the output directory (or one of its parents) should be
+        # used to end in a traceback from os.makedirs.
+        target = exc.filename or args.out
+        print(f"cannot write demo output to {args.out}: {exc.strerror or exc} ({target})", file=sys.stderr)
+        return 2
 
 
 def cmd_bench(args) -> int:
