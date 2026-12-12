@@ -239,11 +239,30 @@ def cmd_inference_campaign(args) -> int:
         return 2
 
 
+def _bundle_error(directory, exc: Exception) -> int:
+    """Report a bundle that cannot be read without a traceback."""
+    if isinstance(exc, json.JSONDecodeError):
+        print(f"cannot read posterior bundle {directory}: bundle.json is not valid JSON ({exc.msg})", file=sys.stderr)
+    elif isinstance(exc, FileNotFoundError):
+        print(f"cannot read posterior bundle {directory}: no bundle.json found", file=sys.stderr)
+    elif isinstance(exc, NotADirectoryError):
+        print(f"cannot read posterior bundle {directory}: not a bundle directory", file=sys.stderr)
+    else:
+        print(f"cannot read posterior bundle {directory}: {exc}", file=sys.stderr)
+    return 2
+
+
+_BUNDLE_ERRORS = (OSError, json.JSONDecodeError)
+
+
 def cmd_diagnose(args) -> int:
     """Compute convergence and mixing diagnostics for a saved bundle."""
     from .sampling import run_diagnose
 
-    result = run_diagnose(args.bundle)
+    try:
+        result = run_diagnose(args.bundle)
+    except _BUNDLE_ERRORS as exc:
+        return _bundle_error(args.bundle, exc)
     _print(result)
     return 0
 
@@ -251,7 +270,10 @@ def cmd_diagnose(args) -> int:
 def cmd_ppc(args) -> int:
     from ..ppc.run import run_posterior_predictive
 
-    result = run_posterior_predictive(args.bundle)
+    try:
+        result = run_posterior_predictive(args.bundle)
+    except _BUNDLE_ERRORS as exc:
+        return _bundle_error(args.bundle, exc)
     _print(result)
     return 0
 
@@ -488,7 +510,19 @@ def cmd_export_workbench(args) -> int:
 
     from .workbench import export_workbench
 
-    result = export_workbench(bundle_dirs, args.out, source=args.source, catalog=args.catalog)
+    try:
+        result = export_workbench(bundle_dirs, args.out, source=args.source, catalog=args.catalog)
+    except ValueError as exc:
+        if not bundle_dirs:
+            print(str(exc), file=sys.stderr)
+            return 2
+        raise
+    except _BUNDLE_ERRORS as exc:
+        for directory in bundle_dirs.values():
+            if not (Path(directory) / "bundle.json").is_file():
+                return _bundle_error(directory, exc)
+        print(f"cannot export workbench: {exc}", file=sys.stderr)
+        return 2
     _print(result)
     return 0
 
@@ -500,7 +534,10 @@ def cmd_inspect_attestation(args) -> int:
     from ..io.types import Attestation
     from ..registry import AttestationInspector
 
-    bundle = PosteriorBundle.load(args.bundle)
+    try:
+        bundle = PosteriorBundle.load(args.bundle)
+    except _BUNDLE_ERRORS as exc:
+        return _bundle_error(args.bundle, exc)
     records = [Attestation(**raw) for raw in bundle.context.get("attestations", ())]
     try:
         report = AttestationInspector(records).inspect(args.id)
