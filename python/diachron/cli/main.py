@@ -330,6 +330,18 @@ def cmd_merge_sensitivity(args) -> int:
 def cmd_recovery(args) -> int:
     from ..sensitivity.recovery import run_recovery_study
 
+    try:
+        return _run_recovery(args)
+    except (OSError, ValueError) as exc:
+        # Invalid dataset counts, resume on the wrong design, and an output path
+        # that runs through a file used to end in a traceback.
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+def _run_recovery(args) -> int:
+    from ..sensitivity.recovery import run_recovery_study
+
     if args.design in ("matched", "matched-time-block"):
         from ..sensitivity.matched import run_matched_recovery
 
