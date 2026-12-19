@@ -173,6 +173,9 @@ def cmd_likelihood_check(args) -> int:
     """Run the pruning-vs-enumeration oracle (gate G02)."""
     from .checks import run_likelihood_oracle
 
+    if args.cases < 1:
+        print("likelihood-check: --cases must be a positive integer", file=sys.stderr)
+        return 2
     result = run_likelihood_oracle(n_cases=args.cases, seed=args.seed)
     _print(result)
     return 0 if result["passed"] else 1
