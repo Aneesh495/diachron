@@ -41,13 +41,25 @@ def split_chains(samples: np.ndarray) -> np.ndarray:
     return np.concatenate([first, second], axis=0)
 
 
+def _dimensionless(arr: np.ndarray) -> tuple[np.ndarray, float]:
+    """Common shift and positive scale, preserving represented variations."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        shifted = arr - arr.flat[0]
+    if np.isfinite(shifted).all():
+        scale = float(np.max(np.abs(shifted)))
+        return (shifted / scale, scale) if scale else (shifted, 0.0)
+    scale = float(np.max(np.abs(arr)))
+    return arr / scale, scale
+
+
 def _rhat_core(arr: np.ndarray) -> float:
     """Potential scale reduction factor on an (n_chains, n_draws) array."""
     m, n = arr.shape
     if n < 2 or m < 2 or not np.isfinite(arr).all():
         return float("nan")
+    arr, _ = _dimensionless(arr)
     chain_means = arr.mean(axis=1)
-    chain_vars = arr.var(axis=1, ddof=1)
+    chain_vars = np.where(np.ptp(arr, axis=1) == 0.0, 0.0, arr.var(axis=1, ddof=1))
     between = n * chain_means.var(ddof=1)
     within = chain_vars.mean()
     if within == 0:
@@ -83,7 +95,8 @@ def rank_normalized_rhat(samples: np.ndarray) -> float:
     if not split.size:
         return float("nan")
     location = _rhat_core(_rank_normalize(split))
-    spread = _rhat_core(_rank_normalize(np.abs(split - np.median(split))))
+    normalized, _ = _dimensionless(split)
+    spread = _rhat_core(_rank_normalize(np.abs(normalized - np.median(normalized))))
     return max(location, spread) if np.isfinite(spread) else spread
 
 
@@ -135,8 +148,9 @@ def effective_sample_size(samples: np.ndarray) -> float:
     """
     arr = _as_2d(samples)
     m, n = arr.shape
-    if n < 4 or not np.isfinite(arr).all():
+    if m == 0 or n < 4 or not np.isfinite(arr).all():
         return 0.0
+    arr, _ = _dimensionless(arr)
     variances = np.where(np.ptp(arr, axis=1) == 0.0, 0.0, arr.var(axis=1, ddof=1))
     within = float(variances.mean())
     if within <= 0:
@@ -188,11 +202,11 @@ def tail_ess(samples: np.ndarray) -> float:
 def mcse_mean(samples: np.ndarray) -> float:
     """Monte Carlo standard error of the mean: sd / sqrt(ESS)."""
     arr = _as_2d(samples)
-    sd = arr.std(ddof=1)
     ess = effective_sample_size(arr)
     if ess <= 0:
         return float("nan")
-    return float(sd / np.sqrt(ess))
+    normalized, scale = _dimensionless(arr)
+    return float((normalized.std(ddof=1) / np.sqrt(ess)) * scale)
 
 
 def batch_mcse_profile(samples: np.ndarray, block_sizes) -> list[dict]:
