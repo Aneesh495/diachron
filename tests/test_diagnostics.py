@@ -99,3 +99,24 @@ def test_clade_concordance_exposes_disjoint_chain_topologies():
     assert result["clades_compared"] == 4
     assert result["maximum_chain_delta"] == 1.0
     assert result["mean_frequency_sd"] > 0.7
+
+
+def test_scalar_diagnostics_are_scale_invariant_at_representable_extremes():
+    rng = np.random.default_rng(1905)
+    base = rng.standard_normal((4, 300)) + np.arange(4)[:, None] * 0.4
+    expected_ess = cv.effective_sample_size(base)
+    expected_rhat = cv.split_rhat(base)
+    expected_mcse = cv.mcse_mean(base)
+    for scale in (1e-200, 1e200):
+        x = base * scale
+        assert np.isclose(cv.effective_sample_size(x), expected_ess, rtol=1e-12)
+        assert np.isclose(cv.split_rhat(x), expected_rhat, rtol=1e-12)
+        assert np.isclose(cv.mcse_mean(x) / scale, expected_mcse, rtol=1e-12)
+
+
+def test_rank_folded_diagnostic_handles_opposite_sign_extremes():
+    base = np.tile(np.array([-1.0, -0.8, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0]), (4, 25))
+    base[2:, 1::8] = -0.6
+    expected = cv.rank_normalized_rhat(base)
+    assert np.isfinite(expected)
+    assert np.isclose(cv.rank_normalized_rhat(base * 1.7e308), expected)
