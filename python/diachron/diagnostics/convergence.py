@@ -181,3 +181,43 @@ def mcse_mean(samples: np.ndarray) -> float:
     if ess <= 0:
         return float("nan")
     return float(sd / np.sqrt(ess))
+
+
+def batch_mcse_profile(samples: np.ndarray, block_sizes) -> list[dict]:
+    """Compare iid and nonoverlapping batch-mean MCSE on identical draws.
+
+    Each chain is divided into complete blocks separately, dropping its own
+    remainder. The block estimate assumes approximately independent block
+    means; sensitivity to block length is diagnostic, not proof of convergence.
+    """
+    arr = _as_2d(samples)
+    if arr.ndim != 2 or not arr.size or not np.isfinite(arr).all():
+        raise ValueError("expected finite chains of scalar draws")
+    chains, draws = arr.shape
+    results = []
+    for size in block_sizes:
+        if isinstance(size, (bool, np.bool_)) or not isinstance(size, (int, np.integer)) or not 2 <= size <= draws:
+            raise ValueError("block size must be an integer in [2, draws]")
+        blocks = draws // size
+        count = chains * blocks
+        if count < 2:
+            raise ValueError("at least two complete blocks are required")
+        prefix = arr[:, :blocks * size]
+        with np.errstate(over="ignore", invalid="ignore"):
+            shifted = prefix - prefix[0, 0]
+        if np.isfinite(shifted).all():
+            scale = float(np.max(np.abs(shifted)))
+            normalized = shifted / scale if scale else shifted
+        else:
+            scale = float(np.max(np.abs(prefix)))
+            normalized = prefix / scale
+        means = normalized.reshape(count, size).mean(axis=1)
+        iid = float(normalized.std(ddof=1) / np.sqrt(prefix.size))
+        batch = float(means.std(ddof=1) / np.sqrt(count))
+        results.append({
+            "block_size": int(size), "blocks": count,
+            "draws_used": prefix.size, "discarded_draws": arr.size - prefix.size,
+            "iid_mcse": iid * scale, "batch_mcse": batch * scale,
+            "variance_inflation": (batch / iid) ** 2 if iid else None,
+        })
+    return results
