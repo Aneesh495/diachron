@@ -58,7 +58,10 @@ def _rhat_core(arr: np.ndarray) -> float:
 
 def split_rhat(samples: np.ndarray) -> float:
     """Split-Rhat: the PSRF computed on split chains."""
-    return _rhat_core(split_chains(samples))
+    arr = _as_2d(samples)
+    if not np.isfinite(arr).all():
+        return float("nan")
+    return _rhat_core(split_chains(arr))
 
 
 def _rank_normalize(arr: np.ndarray) -> np.ndarray:
@@ -73,7 +76,10 @@ def _rank_normalize(arr: np.ndarray) -> np.ndarray:
 
 def rank_normalized_rhat(samples: np.ndarray) -> float:
     """Rank-normalized split-Rhat, robust to heavy tails and non-normality."""
-    split = split_chains(samples)
+    arr = _as_2d(samples)
+    if not np.isfinite(arr).all():
+        return float("nan")
+    split = split_chains(arr)
     if not split.size:
         return float("nan")
     location = _rhat_core(_rank_normalize(split))
@@ -158,12 +164,18 @@ def effective_sample_size(samples: np.ndarray) -> float:
 
 def bulk_ess(samples: np.ndarray) -> float:
     """Bulk-ESS: ESS of rank-normalized draws (sensitive to the bulk)."""
-    return effective_sample_size(_rank_normalize(split_chains(samples)))
+    arr = _as_2d(samples)
+    if not arr.size or not np.isfinite(arr).all():
+        return 0.0
+    return effective_sample_size(_rank_normalize(split_chains(arr)))
 
 
 def tail_ess(samples: np.ndarray) -> float:
     """Tail-ESS: the smaller of the ESS of the 5% and 95% tail indicators."""
-    arr = split_chains(samples)
+    arr = _as_2d(samples)
+    if not arr.size or not np.isfinite(arr).all():
+        return 0.0
+    arr = split_chains(arr)
     if not arr.size:
         return 0.0
     flat = arr.reshape(-1)
