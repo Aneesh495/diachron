@@ -84,11 +84,30 @@ def rank_normalized_rhat(samples: np.ndarray) -> float:
 def autocorrelation(x: np.ndarray, max_lag: int | None = None) -> np.ndarray:
     """Autocorrelation function of a 1D series via FFT."""
     x = np.asarray(x, dtype=float)
+    if x.ndim != 1 or not x.size or not np.isfinite(x).all():
+        raise ValueError("autocorrelation requires a nonempty finite 1D series")
     n = x.size
-    x = x - x.mean()
     if max_lag is None:
         max_lag = n - 1
-    # FFT-based autocovariance.
+    elif (isinstance(max_lag, (bool, np.bool_))
+          or not isinstance(max_lag, (int, np.integer)) or max_lag < 0):
+        raise ValueError("max_lag must be a nonnegative integer")
+    max_lag = min(max_lag, n - 1)
+    # Subtract the origin before scaling when representable, retaining
+    # small variations around a large common offset. Fall back to
+    # scaling first for opposite-sign extremes whose difference overflows.
+    with np.errstate(over="ignore", invalid="ignore"):
+        shifted = x - x[0]
+    if not np.isfinite(shifted).all():
+        scaled = x / np.max(np.abs(x))
+        shifted = scaled - scaled[0]
+    scale = np.max(np.abs(shifted))
+    if scale == 0:
+        return np.zeros(max_lag + 1)
+    x = shifted / scale
+    x = x - x.mean()
+    # FFT-based autocovariance in dimensionless units. The normalized
+    # autocorrelation is invariant to this nonzero scale.
     size = 1
     while size < 2 * n:
         size *= 2
