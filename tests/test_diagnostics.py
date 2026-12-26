@@ -133,3 +133,25 @@ def test_infinite_rank_location_is_not_hidden_by_constant_fold():
     binary = np.tile([0., 1.], (2, 4))
     assert np.isfinite(cv.split_rhat(binary))
     assert np.isnan(cv.rank_normalized_rhat(binary))
+
+
+def test_tail_ess_is_invariant_under_extreme_order_preserving_scaling():
+    # All binary patterns at the smallest split length, including ties
+    # and tails whose interpolated numeric threshold would overflow.
+    for bits in range(256):
+        x = np.array([1.0 if bits & (1 << i) else -1.0
+                      for i in range(8)])[None, :]
+        split = cv.split_chains(x)
+        q05, q95 = np.quantile(split, [.05, .95])
+        expected = min(cv.effective_sample_size((split <= q05).astype(float)),
+                       cv.effective_sample_size((split >= q95).astype(float)))
+        assert cv.tail_ess(x) == expected
+        with np.errstate(over="raise", invalid="raise"):
+            assert cv.tail_ess(x * 1e308) == expected
+    # Singletons at each end with a larger sample and exact rank boundaries.
+    x = np.arange(202.0).reshape(2, 101)
+    split = cv.split_chains(x)
+    q05, q95 = np.quantile(split, [.05, .95])
+    expected = min(cv.effective_sample_size((split <= q05).astype(float)),
+                   cv.effective_sample_size((split >= q95).astype(float)))
+    assert cv.tail_ess(x) == expected
