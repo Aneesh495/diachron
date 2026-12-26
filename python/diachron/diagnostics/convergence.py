@@ -197,9 +197,15 @@ def tail_ess(samples: np.ndarray) -> float:
     if not arr.size:
         return 0.0
     flat = arr.reshape(-1)
-    q05, q95 = np.quantile(flat, [0.05, 0.95])
-    low = (arr <= q05).astype(float)
-    high = (arr >= q95).astype(float)
+    # Only the indicators are needed, not the interpolated threshold.
+    # Between two adjacent order statistics, no observed draw lies strictly
+    # between them. Use exact integer indices for the lower/upper tails.
+    # This avoids overflow when interpolation subtracts opposite-sign extremes.
+    lo_index = (flat.size - 1) * 5 // 100
+    hi_index = ((flat.size - 1) * 95 + 99) // 100
+    ordered = np.partition(flat, (lo_index, hi_index))
+    low = (arr <= ordered[lo_index]).astype(float)
+    high = (arr >= ordered[hi_index]).astype(float)
     return float(min(effective_sample_size(low), effective_sample_size(high)))
 
 
