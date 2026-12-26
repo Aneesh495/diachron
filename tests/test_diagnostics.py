@@ -120,3 +120,16 @@ def test_rank_folded_diagnostic_handles_opposite_sign_extremes():
     expected = cv.rank_normalized_rhat(base)
     assert np.isfinite(expected)
     assert np.isclose(cv.rank_normalized_rhat(base * 1.7e308), expected)
+
+def test_infinite_rank_location_is_not_hidden_by_constant_fold():
+    # Two chains are each constant, but at different levels. Their folded
+    # values are all equal, so only the location statistic is defined.
+    for a, b in ((-1., 1.), (0., 12.), (-1e200, 1e200)):
+        x = np.array([[a] * 8, [b] * 8])
+        assert np.isinf(cv.split_rhat(x))
+        assert np.isposinf(cv.rank_normalized_rhat(x))
+    assert np.isnan(cv.rank_normalized_rhat(np.ones((2, 8))))
+    # A finite location alone is not proof of convergence when fold is undefined.
+    binary = np.tile([0., 1.], (2, 4))
+    assert np.isfinite(cv.split_rhat(binary))
+    assert np.isnan(cv.rank_normalized_rhat(binary))

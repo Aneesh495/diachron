@@ -97,7 +97,11 @@ def rank_normalized_rhat(samples: np.ndarray) -> float:
     location = _rhat_core(_rank_normalize(split))
     normalized, _ = _dimensionless(split)
     spread = _rhat_core(_rank_normalize(np.abs(normalized - np.median(normalized))))
-    return max(location, spread) if np.isfinite(spread) else spread
+    # A defined infinite diagnostic is conclusive nonconvergence even when
+    # its other component is undefined (e.g. symmetric, separated constants).
+    if np.isinf(location) or np.isinf(spread):
+        return float("inf")
+    return max(location, spread) if np.isfinite(location) and np.isfinite(spread) else float("nan")
 
 
 def autocorrelation(x: np.ndarray, max_lag: int | None = None) -> np.ndarray:
