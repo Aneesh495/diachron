@@ -41,4 +41,10 @@ def prepare(site: Path) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: prepare_pages.py SITE_DIR")
+        print("Add navigation to copies of the checksum-verified standalone release files.")
+        raise SystemExit(0)
+    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+        raise SystemExit("Usage: prepare_pages.py SITE_DIR")
     prepare(Path(sys.argv[1]))
