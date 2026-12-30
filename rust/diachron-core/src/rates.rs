@@ -207,4 +207,31 @@ mod tests {
             assert!((r - 1.0).abs() < 0.1);
         }
     }
+    #[test]
+    fn inverse_gamma_resolves_small_shape_lower_tail_quantiles() {
+        for a in [0.01, 0.02, 0.05, 0.1, 0.5, 1.0, 3.0] {
+            let mut previous = 0.0;
+            for p in [0.125, 0.25, 0.5, 0.875, 0.99999] {
+                let x = gammp_inv(a, p);
+                let recovered = gammp(a, x);
+                assert!(
+                    x.is_finite() && x > previous && (recovered - p).abs() < 1e-9,
+                    "a={a} p={p} quantile={x:e} recovered={recovered}"
+                );
+                previous = x;
+            }
+        }
+        // The exponential (shape=1) has an independent closed-form quantile.
+        for p in [1e-8_f64, 0.125, 0.5, 0.875, 0.99999] {
+            let expected = -(-p).ln_1p();
+            let actual = gammp_inv(1.0, p);
+            assert!((actual - expected).abs() <= 1e-8 * expected.max(1e-8));
+        }
+        // For a=0.01 the lower bin median is vastly below an absolute
+        // 1e-12 stop threshold; it must not collapse into its neighbors.
+        let bins = discrete_gamma_rates(0.01, 4);
+        assert!(bins.windows(2).all(|w| w[0] > 0.0 && w[0] < w[1]));
+        assert!((bins.iter().sum::<f64>() - 4.0).abs() < 1e-9);
+    }
+
 }
