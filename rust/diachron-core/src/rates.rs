@@ -108,8 +108,9 @@ pub fn gammp_inv(a: f64, p: f64) -> f64 {
     if p >= 1.0 {
         return f64::INFINITY;
     }
-    // Initial guess (Wilson-Hilferty for the gamma quantile), then Newton steps
-    // on P(a,x) - p using the known derivative dP/dx = x^(a-1) e^-x / Gamma(a).
+    // Fast Newton path on P(a,x) - p using the known derivative. Preserve
+    // existing well-conditioned results, but validate the probability residual
+    // before accepting an absolute-step convergence criterion.
     let mut x = a.max(1e-3);
     let lng = ln_gamma(a);
     for _ in 0..100 {
@@ -129,7 +130,61 @@ pub fn gammp_inv(a: f64, p: f64) -> f64 {
         }
         x = nx;
     }
-    x
+    let tolerance = 1e-12 * p.min(1.0 - p) + 4.0 * f64::EPSILON * p;
+    if x.is_finite() && x > 0.0 && (gammp(a, x) - p).abs() <= tolerance {
+        return x;
+    }
+
+    // Small-shape gamma quantiles can be many orders of magnitude below
+    // 1e-12. Work in log(x), where the derivative is x * dP/dx and
+    // the interval is well scaled even in the far lower tail.
+    let smallest = f64::from_bits(1);
+    if gammp(a, smallest) > p {
+        return 0.0; // true quantile is below the positive representable domain
+    }
+    let mut upper = a.max(1.0);
+    while gammp(a, upper) < p {
+        upper *= 2.0;
+        if !upper.is_finite() {
+            return f64::INFINITY;
+        }
+    }
+    let mut lo = smallest.ln();
+    let mut hi = upper.ln();
+    let guess = if a < 1.0 {
+        // As x tends to zero, P(a,x) tends to x^a / Gamma(a+1).
+        (p.ln() + ln_gamma(a + 1.0)) / a
+    } else if x.is_finite() && x > 0.0 {
+        x.ln()
+    } else {
+        a.ln()
+    };
+    let mut y = guess.clamp(lo, hi);
+    for _ in 0..160 {
+        let value = y.exp();
+        let delta = gammp(a, value) - p;
+        if delta.abs() <= tolerance {
+            return value;
+        }
+        if delta < 0.0 {
+            lo = y;
+        } else {
+            hi = y;
+        }
+        // Safeguard the log-space Newton step with its explicit bracket.
+        let derivative = (a * y - value - lng).exp();
+        let proposed = y - delta / derivative;
+        let next = if proposed.is_finite() && proposed > lo && proposed < hi {
+            proposed
+        } else {
+            lo + (hi - lo) * 0.5
+        };
+        if next == y || hi - lo <= 4.0 * f64::EPSILON * y.abs().max(1.0) {
+            return next.exp();
+        }
+        y = next;
+    }
+    y.exp()
 }
 
 /// Discrete-gamma rate categories (median representatives), normalized to mean 1.
