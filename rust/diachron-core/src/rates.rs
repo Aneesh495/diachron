@@ -289,4 +289,22 @@ mod tests {
         assert!((bins.iter().sum::<f64>() - 4.0).abs() < 1e-9);
     }
 
+
+    #[test]
+    fn normalized_categories_survive_absolute_quantile_underflow() {
+        // For shape 1e-4 all four absolute Gamma medians are below
+        // binary64's positive range, but their ratios still have a limit.
+        let bins = discrete_gamma_rates(1e-4, 4);
+        assert!(bins.iter().all(|r| r.is_finite() && *r >= 0.0), "bins={bins:?}");
+        assert!((bins.iter().sum::<f64>() - 4.0).abs() < 1e-12);
+        assert!(bins.windows(2).all(|w| w[0] <= w[1]));
+        assert!(bins[3] > 3.999999999);
+    }
+
+    #[test]
+    fn gamma_probability_at_positive_infinity_is_one() {
+        for a in [0.01, 0.5, 1.0, 3.0, 1000.0] {
+            assert_eq!(gammp(a, f64::INFINITY), 1.0);
+        }
+    }
 }
