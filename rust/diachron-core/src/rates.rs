@@ -22,7 +22,10 @@
 
 /// Lower regularized incomplete gamma P(a, x) via series / continued fraction.
 pub fn gammp(a: f64, x: f64) -> f64 {
-    assert!(a > 0.0 && x >= 0.0);
+    assert!(a.is_finite() && a > 0.0 && x >= 0.0);
+    if x == f64::INFINITY {
+        return 1.0;
+    }
     if x == 0.0 {
         return 0.0;
     }
@@ -101,7 +104,7 @@ pub fn ln_gamma(x: f64) -> f64 {
 
 /// Inverse of the regularized lower incomplete gamma: find x with P(a, x) = p.
 pub fn gammp_inv(a: f64, p: f64) -> f64 {
-    assert!(a > 0.0 && (0.0..=1.0).contains(&p));
+    assert!(a.is_finite() && a > 0.0 && (0.0..=1.0).contains(&p));
     if p <= 0.0 {
         return 0.0;
     }
@@ -189,24 +192,65 @@ pub fn gammp_inv(a: f64, p: f64) -> f64 {
 
 /// Discrete-gamma rate categories (median representatives), normalized to mean 1.
 pub fn discrete_gamma_rates(alpha: f64, k: usize) -> Vec<f64> {
-    assert!(alpha > 0.0 && k >= 1);
+    assert!(alpha.is_finite() && alpha > 0.0 && k >= 1);
     if k == 1 {
         return vec![1.0];
     }
-    let mut rates = Vec::with_capacity(k);
-    for i in 0..k {
-        // Median of bin i: the (2i+1)/(2k) quantile of Gamma(alpha, 1) scaled by
-        // 1/alpha so the distribution has mean one before renormalization.
-        let q = (2.0 * i as f64 + 1.0) / (2.0 * k as f64);
-        let g = gammp_inv(alpha, q);
-        rates.push(g / alpha);
+    let probability = |i: usize| (2.0 * i as f64 + 1.0) / (2.0 * k as f64);
+    let top_p = probability(k - 1);
+    let min_normal_log = f64::MIN_POSITIVE.ln();
+    // For a quantile x below the normal range, P(alpha,x) is
+    // x^alpha/Gamma(alpha+1) to much better than binary64 accuracy.
+    // If even the largest quantile is that small, normalize relative
+    // log quantiles directly. The Gamma factor cancels, including at
+    // shapes for which the absolute log quantile itself overflows.
+    let log_scale = ln_gamma(alpha + 1.0);
+    let top_asymptotic = (top_p.ln() + log_scale) / alpha;
+    if alpha < 1.0 && top_asymptotic < min_normal_log {
+        let mut relative: Vec<f64> = (0..k)
+            .map(|i| ((probability(i).ln() - top_p.ln()) / alpha).exp())
+            .collect();
+        normalize_relative(&mut relative);
+        return relative;
     }
-    // Renormalize so the mean rate is exactly one.
-    let mean: f64 = rates.iter().sum::<f64>() / k as f64;
-    for r in rates.iter_mut() {
-        *r /= mean;
+
+    let quantiles: Vec<f64> = (0..k)
+        .map(|i| gammp_inv(alpha, probability(i)))
+        .collect();
+    let mut rates: Vec<f64> = quantiles.iter().map(|g| g / alpha).collect();
+    let mean = rates.iter().sum::<f64>() / k as f64;
+    // Preserve the ordinary median discretization bit-for-bit when all
+    // absolute quantiles and the normalized sum are well represented.
+    if mean.is_finite() && mean > 0.0 && quantiles.iter().all(|g| *g >= f64::MIN_POSITIVE && g.is_finite()) {
+        for r in &mut rates {
+            *r /= mean;
+        }
+        return rates;
     }
+
+    let top = *quantiles.last().unwrap();
+    assert!(top.is_finite() && top > 0.0, "Gamma quantile outside supported domain");
+    let top_log = top.ln();
+    for (i, rate) in rates.iter_mut().enumerate() {
+        let g = quantiles[i];
+        let log_g = if alpha < 1.0 && g < f64::MIN_POSITIVE {
+            (probability(i).ln() + log_scale) / alpha
+        } else {
+            g.ln()
+        };
+        *rate = (log_g - top_log).exp();
+    }
+    normalize_relative(&mut rates);
     rates
+}
+
+fn normalize_relative(rates: &mut [f64]) {
+    let sum = rates.iter().sum::<f64>();
+    assert!(sum.is_finite() && sum > 0.0, "Invalid relative Gamma weights");
+    let scale = rates.len() as f64 / sum;
+    for rate in rates {
+        *rate *= scale;
+    }
 }
 
 #[cfg(test)]
@@ -289,4 +333,39 @@ mod tests {
         assert!((bins.iter().sum::<f64>() - 4.0).abs() < 1e-9);
     }
 
+
+    #[test]
+    fn normalized_categories_survive_absolute_quantile_underflow() {
+        // For shape 1e-4 all four absolute Gamma medians are below
+        // binary64's positive range, but their ratios still have a limit.
+        let bins = discrete_gamma_rates(1e-4, 4);
+        assert!(bins.iter().all(|r| r.is_finite() && *r >= 0.0), "bins={bins:?}");
+        assert!((bins.iter().sum::<f64>() - 4.0).abs() < 1e-12);
+        assert!(bins.windows(2).all(|w| w[0] <= w[1]));
+        assert!(bins[3] > 3.999999999);
+    }
+
+    #[test]
+    fn gamma_probability_at_positive_infinity_is_one() {
+        for a in [0.01, 0.5, 1.0, 3.0, 1000.0] {
+            assert_eq!(gammp(a, f64::INFINITY), 1.0);
+        }
+    }
+
+    #[test]
+    fn partially_underflowed_quantiles_retain_representable_normalized_ratios() {
+        let alpha = 0.0005_f64;
+        let bins = discrete_gamma_rates(alpha, 4);
+        // Absolute median at p=.625 is below binary64, but the ratio to
+        // p=.875 is representable. In this range the exp(-x) correction
+        // to the small-x Gamma CDF is negligible.
+        let expected_ratio = ((0.625_f64.ln() - 0.875_f64.ln()) / alpha).exp();
+        assert!(bins[2] > 0.0);
+        assert!(((bins[2] / bins[3]) / expected_ratio - 1.0).abs() < 1e-7);
+        assert!((bins.iter().sum::<f64>() - 4.0).abs() < 1e-12);
+        for tiny in [1e-100, f64::MIN_POSITIVE, f64::from_bits(1)] {
+            let rates = discrete_gamma_rates(tiny, 4);
+            assert_eq!(rates, vec![0.0, 0.0, 0.0, 4.0]);
+        }
+    }
 }
