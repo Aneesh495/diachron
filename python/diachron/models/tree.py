@@ -100,6 +100,8 @@ class PhyloTree:
         def render(node: int) -> str:
             if self.is_tip(node):
                 label = self.tip_labels.get(self.taxon[node], f"t{self.taxon[node]}")
+                if not label or any(ch.isspace() or ch in "():,;[]\'" for ch in label):
+                    label = "'" + label.replace("'", "''") + "'"
                 return f"{label}:{bl[node]:.4f}"
             inner = ",".join(render(c) for c in ch[node])
             length = bl[node]
