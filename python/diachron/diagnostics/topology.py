@@ -13,54 +13,109 @@ the same shape and tip labels are recognized as the same topology.
 from __future__ import annotations
 
 from collections import Counter
+import math
 import re
 
 
 def _clade_signature(newick: str) -> frozenset[frozenset[str]]:
-    """Extract the set of tip-label clades from a Newick string.
-
-    We parse the nested parenthesization and record, for each internal node, the
-    set of tip labels beneath it. The collection of these sets is a relabeling-
-    invariant signature of the topology.
-    """
+    """Parse rooted Newick clades without treating node annotations as taxa."""
     pos = 0
     clades: set[frozenset[str]] = set()
+    seen: set[str] = set()
+    frames: list[set[str]] = []
+    delimiters = "():,;[]"
 
-    def parse() -> set[str]:
+    def trivia() -> None:
         nonlocal pos
-        tips: set[str] = set()
-        if newick[pos] == "(":
-            pos += 1  # consume '('
-            while True:
-                child = parse()
-                tips |= child
-                if newick[pos] == ",":
+        while pos < len(newick):
+            if newick[pos].isspace():
+                pos += 1
+            elif newick[pos] == "[":
+                depth = 1
+                pos += 1
+                while pos < len(newick) and depth:
+                    depth += int(newick[pos] == "[") - int(newick[pos] == "]")
                     pos += 1
-                    continue
-                if newick[pos] == ")":
-                    pos += 1
-                    break
-            # Skip a branch length on this internal node if present.
-            _skip_length()
-            clades.add(frozenset(tips))
+                if depth:
+                    raise ValueError("unterminated Newick comment")
+            else:
+                break
+
+    def look() -> str:
+        trivia()
+        return newick[pos] if pos < len(newick) else ""
+
+    def label() -> str:
+        nonlocal pos
+        if look() == "'":
+            pos += 1
+            chars: list[str] = []
+            while pos < len(newick):
+                ch = newick[pos]
+                pos += 1
+                if ch == "'":
+                    if pos < len(newick) and newick[pos] == "'":
+                        chars.append("'")
+                        pos += 1
+                    else:
+                        return "".join(chars)
+                else:
+                    chars.append(ch)
+            raise ValueError("unterminated quoted Newick label")
+        start = pos
+        while pos < len(newick) and not newick[pos].isspace() and newick[pos] not in delimiters:
+            pos += 1
+        return newick[start:pos]
+
+    def length() -> None:
+        nonlocal pos
+        if look() != ":":
+            return
+        pos += 1
+        trivia()
+        match = re.match(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", newick[pos:])
+        if match is None or not math.isfinite(float(match.group(0))):
+            raise ValueError("invalid Newick branch length")
+        pos += len(match.group(0))
+
+    while True:
+        token = look()
+        if token == "(":
+            frames.append(set())
+            pos += 1
+            continue
+        if not token or token in delimiters:
+            raise ValueError("expected a Newick tip or subtree")
+        tip = label()
+        if not tip or tip in seen:
+            raise ValueError("empty or duplicate Newick taxon")
+        seen.add(tip)
+        length()
+        completed = {tip}
+
+        # Complete internal subtrees iteratively. This handles deep valid
+        # trees without relying on the Python recursion limit.
+        while frames:
+            frames[-1].update(completed)
+            token = look()
+            if token == ",":
+                pos += 1
+                break
+            if token != ")":
+                raise ValueError("expected Newick child separator or closing parenthesis")
+            pos += 1
+            completed = frames.pop()
+            token = look()
+            if token and token not in delimiters:
+                label()  # internal support/name, never a tip
+            length()
+            clades.add(frozenset(completed))
         else:
-            # A tip: read its label up to ':', ',' or ')'.
-            m = re.match(r"[^():,;]+", newick[pos:])
-            label = m.group(0)
-            pos += len(label)
-            _skip_length()
-            tips.add(label.split(":")[0])
-        return tips
-
-    def _skip_length():
-        nonlocal pos
-        if pos < len(newick) and newick[pos] == ":":
-            m = re.match(r":[-0-9.eE+]+", newick[pos:])
-            if m:
-                pos += len(m.group(0))
-
-    parse()
-    return frozenset(clades)
+            if look() == ";":
+                pos += 1
+            if look():
+                raise ValueError("trailing content after Newick tree")
+            return frozenset(clades)
 
 
 def topology_frequencies(newicks: list[str]) -> Counter:
