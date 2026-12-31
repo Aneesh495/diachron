@@ -10,6 +10,7 @@ ordering but distinguishes genuinely different shapes.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from diachron.diagnostics import convergence as cv
 from diachron.diagnostics import topology as tp
@@ -155,3 +156,36 @@ def test_tail_ess_is_invariant_under_extreme_order_preserving_scaling():
     expected = min(cv.effective_sample_size((split <= q05).astype(float)),
                    cv.effective_sample_size((split >= q95).astype(float)))
     assert cv.tail_ess(x) == expected
+
+
+def test_internal_support_labels_are_not_ghost_taxa():
+    plain = "((a:1,b:1):2,(c:1,d:1):3);"
+    supported = "((a:1,b:1)95:2,(c:1,d:1)87:3)root;"
+    assert tp._clade_signature(supported) == tp._clade_signature(plain)
+    assert tp.topology_mixing_summary([plain, supported])["distinct"] == 1
+
+
+def test_quoted_taxon_labels_and_comments_preserve_exact_identity():
+    one = "(('a,b':1,'O''Brien':2)[note]:3,'x y':4);"
+    two = "('x y':4,('O''Brien':2,'a,b':1):3);"
+    expected = frozenset(
+        [frozenset(["a,b", "O'Brien"]), frozenset(["a,b", "O'Brien", "x y"])]
+    )
+    assert tp._clade_signature(one) == expected
+    assert tp._clade_signature(two) == expected
+
+
+@pytest.mark.parametrize("newick", ["((a,b),(a,c));", "(a,b);junk", "(a,b):bad;"])
+def test_invalid_topology_is_not_counted_as_a_posterior_draw(newick):
+    with pytest.raises(ValueError):
+        tp.topology_frequencies([newick])
+
+
+def test_phylo_tree_serializes_literal_taxon_names_without_changing_clades():
+    from diachron.models.tree import PhyloTree
+
+    tree = PhyloTree([3, 3, 4, 4, -1], [0, 0, 0, 1, 2], [0, 1, 2, -1, -1],
+                     {0: "a,b", 1: "O'Brien", 2: "x y"})
+    assert tp._clade_signature(tree.newick()) == frozenset(
+        [frozenset(["a,b", "O'Brien"]), frozenset(["a,b", "O'Brien", "x y"])]
+    )
