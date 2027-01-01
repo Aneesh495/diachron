@@ -130,8 +130,13 @@ impl SubstModel for BinaryGainLoss {
     }
 
     fn stationary(&self) -> Vec<f64> {
-        let z = self.gain + self.loss;
-        vec![self.loss / z, self.gain / z]
+        // Normalize before summing: both rates may be finite while their
+        // original-scale sum is larger than the floating-point range.
+        let scale = self.gain.max(self.loss);
+        let g = self.gain / scale;
+        let l = self.loss / scale;
+        let z = g + l;
+        vec![l / z, g / z]
     }
 
     fn rate_matrix(&self) -> Mat {
@@ -144,14 +149,28 @@ impl SubstModel for BinaryGainLoss {
             return Mat::identity(2);
         }
         // Closed form for the 2-state chain; avoids expm and is exact.
-        let z = self.gain + self.loss;
-        let change = -(-z * t).exp_m1();
-        let pi0 = self.loss / z; // stationary absent
-        let pi1 = self.gain / z; // stationary present
-                                 // P(t) = Pi + e * (I - Pi) structure for a reversible 2-state chain.
+        let scale = self.gain.max(self.loss);
+        let g = self.gain / scale;
+        let l = self.loss / scale;
+        let z = g + l;
+        // Multiply the bounded factor into time first. If that product
+        // overflows, reverse the ordering so tiny rates can still produce a
+        // finite exponent. An infinite final exponent is the equilibrium limit.
+        let scaled_t = t * z;
+        let tau = if scaled_t.is_finite() {
+            scale * scaled_t
+        } else {
+            (scale * t) * z
+        };
+        let survival = (-tau).exp();
+        let change = -(-tau).exp_m1();
+        let pi0 = l / z;
+        let pi1 = g / z;
+        // P(t) = exp(-tau) I + (1-exp(-tau)) Pi. Form the two
+        // diagonal terms additively to preserve rare stationary mass.
         Mat::from_rows(&[
-            vec![1.0 - pi1 * change, pi1 * change],
-            vec![pi0 * change, 1.0 - pi0 * change],
+            vec![survival + pi0 * change, pi1 * change],
+            vec![pi0 * change, survival + pi1 * change],
         ])
     }
 }
@@ -209,12 +228,14 @@ impl SubstModel for F81 {
         // with beta chosen so the expected substitution rate is `rate`.
         let n = self.pi.len();
         let beta = self.rate;
-        let e = (-beta * t).exp();
+        let tau = beta * t;
+        let e = (-tau).exp();
+        let change = -(-tau).exp_m1();
         let mut p = Mat::zeros(n);
         for i in 0..n {
             for j in 0..n {
                 let kron = if i == j { 1.0 } else { 0.0 };
-                p.set(i, j, e * kron + (1.0 - e) * self.pi[j]);
+                p.set(i, j, e * kron + change * self.pi[j]);
             }
         }
         p

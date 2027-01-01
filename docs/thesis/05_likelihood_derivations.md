@@ -97,3 +97,8 @@ fractions and 64 seeds, including reverse-support rejection and reversible
 moves in both directions. This establishes the tested transition rule,
 not empirical convergence of a linguistic dataset or other kernels.
 The Python slide's separate invariant-width construction is unchanged.
+
+
+### Stable binary and F81 transitions
+
+For positive binary gain and loss rates \(g,\ell\), let \(s=\max(g,\ell)\), \(G=g/s\), \(L=\ell/s\) and \(Z=G+L\). The stationary probabilities are \(L/Z,G/Z\), and the dimensionless branch exponent is \(\tau=s Z t\). The normalized sum is bounded even when the direct rate sum overflows. The product is evaluated in an order that avoids a spurious intermediate overflow before the duration is incorporated. An infinite final exponent represents the equilibrium limit, not an invalid probability. For both binary and F81, write \(P(t)=e^{-\tau}I + (1-e^{-\tau})\Pi\) and compute the changed mass with \(-\operatorname{expm1}(-\tau)\). The nonnegative diagonal sum preserves rare-state stationary probability; subtracting a nearly unit off-diagonal entry from one does not. This also prevents cancellation of first-order short-branch mass. The native tests use closed-form references at ordinary-equivalent extreme rates, a rare stationary state, and a mixed-tip likelihood that consumes the transition directly rather than only testing a detached matrix.
