@@ -662,6 +662,32 @@ mod tests {
     }
 
     #[test]
+    fn rare_root_likelihood_remains_finite_below_linear_range() {
+        use crate::subst::F81;
+        let duration = 1e-200_f64;
+        let tree = two_tip(duration);
+        let binary = BinaryGainLoss::new(0.5,0.5);
+        let states = vec![Some(1),Some(1)];
+        let prior = [1.0,0.0];
+        let expected = 2.0 * (-0.5 * (-duration).exp_m1()).ln();
+        let generic = log_likelihood(&tree,&binary,&TipStates{states:&states},&prior);
+        let block = log_likelihood_block(&tree,&binary,&[states.clone()],&prior);
+        let mixture = binary_mixture_scores(&tree,&binary,&[states.clone()],&prior,&[1.0],0,&[])[0];
+        let f81 = F81::new(vec![0.2,0.3,0.5],1.0);
+        let multistate = vec![Some(2),Some(2)];
+        let multi_expected = 2.0 * (-0.5 * (-duration).exp_m1()).ln();
+        let multi = log_likelihood(&tree,&f81,&TipStates{states:&multistate},&[1.0,0.0,0.0]);
+        let zero = two_tip(0.0);
+        let impossible = log_likelihood_block(&zero,&binary,&[states],&prior);
+        eprintln!("rare root: direct={generic} block={block} mixture={mixture} F81={multi} expected={expected}; zero={impossible}");
+        for actual in [generic,block,mixture] {
+            assert!((actual-expected).abs()<1e-10, "rare binary score {actual} vs {expected}");
+        }
+        assert!((multi-multi_expected).abs()<1e-10);
+        assert_eq!(impossible,f64::NEG_INFINITY);
+    }
+
+    #[test]
     fn two_tip_matches_hand_computation() {
         // With both tips present (state 1), the likelihood is
         // sum_r pi_r P_r1(t) P_r1(t).
