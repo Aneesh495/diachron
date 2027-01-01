@@ -826,6 +826,44 @@ mod tests {
                    vec![f64::NEG_INFINITY;3]);
     }
 
+
+    #[test]
+    fn conditional_draws_sample_rare_retained_patterns_without_linear_underflow() {
+        let duration=1e-200_f64;
+        let mut tree=Tree::new();
+        let root=tree.add_node(None,0.0,None);
+        for taxon in 0..3 { tree.add_node(Some(root),duration,Some(taxon)); }
+        tree.root=root;
+        let model=BinaryGainLoss::new(0.5,0.5);
+        let prior=[1.0,0.0];
+        let masks=vec![vec![true,true,true];1200];
+        let mut rng=crate::rng::Rng::seed_from_u64(731);
+        let draws=binary_conditioned_draws(&tree,&model,&masks,&prior,&[0.5,1.0,2.0],2,&[],&mut rng)
+            .expect("rare but nonzero retained mass must be sampleable");
+        let patterns=[vec![1,1,0],vec![1,0,1],vec![0,1,1]];
+        let mut counts=[0usize;3];
+        for draw in draws {
+            counts[patterns.iter().position(|p|*p==draw).expect("invalid retained draw")]+=1;
+        }
+        eprintln!("rare conditional sample counts {counts:?}; expected 400 each");
+        assert!(counts.iter().all(|&n|(300..=500).contains(&n)));
+        // At rate one, the weighted contact contributes approximately
+        // twice one baseline pattern's mass. Conditional masses are 3:1:1.
+        let mut rng=crate::rng::Rng::seed_from_u64(912);
+        let masks=vec![vec![true,true,true];2000];
+        let draws=binary_conditioned_draws(&tree,&model,&masks,&prior,&[1.0],2,&[(0,1,1e-200)],&mut rng).unwrap();
+        let mut counts=[0usize;3];
+        for draw in draws {
+            counts[patterns.iter().position(|p|*p==draw).expect("invalid retained copy draw")]+=1;
+        }
+        eprintln!("rare weighted copy sample counts {counts:?}; expected 1200,400,400");
+        assert!((1080..=1320).contains(&counts[0]));
+        assert!(counts[1..].iter().all(|&n|(280..=520).contains(&n)));
+        assert!(binary_conditioned_draws(&tree,&model,&[vec![true,true,false]],&prior,&[1.0],2,&[],&mut rng).is_err());
+        for node in &mut tree.nodes { node.branch_len=0.0; }
+        assert!(binary_conditioned_draws(&tree,&model,&[vec![true,true,true]],&prior,&[1.0],2,&[],&mut rng).is_err());
+    }
+
     /// Build a two-tip tree: root -> {tipA, tipB}, each branch length t.
     fn two_tip(t: f64) -> Tree {
         let mut tree = Tree::new();
