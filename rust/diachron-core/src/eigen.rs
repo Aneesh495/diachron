@@ -80,6 +80,35 @@ pub fn jacobi_symmetric(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     (eigvals, v)
 }
 
+/// Compute one shared unit-mean generator from symmetric nonnegative rates.
+/// A common positive factor cancels analytically. Remove it before products
+/// with stationary probabilities, not after subnormal products have rounded.
+pub(crate) fn normalized_generator(pi: &[f64], exch: &[f64]) -> Mat {
+    let n=pi.len();
+    let mut scale=0.0_f64;
+    for i in 0..n {for j in 0..n {
+        if i!=j {scale=scale.max(exch[i*n+j]);}
+    }}
+    let mut q=Mat::zeros(n);
+    if scale==0.0 {return q;}
+    for i in 0..n {
+        let mut outgoing=0.0;
+        for j in 0..n {
+            if i!=j {
+                let r=(exch[i*n+j]/scale)*pi[j];
+                q.set(i,j,r);
+                outgoing+=r;
+            }
+        }
+        q.set(i,i,-outgoing);
+    }
+    let mean:f64=(0..n).map(|i| -pi[i]*q.at(i,i)).sum();
+    if mean>0.0 {
+        for x in &mut q.data {*x/=mean;}
+    }
+    q
+}
+
 /// A GTR-style reversible model specified by a stationary distribution and a
 /// symmetric exchangeability matrix. Precomputes the eigendecomposition so
 /// transitions at any branch length are a fast U exp(Lambda t) U^{-1}.
@@ -101,26 +130,13 @@ impl ReversibleModel {
     pub fn new(pi: Vec<f64>, exch: &[f64]) -> Self {
         let n = pi.len();
         assert!((pi.iter().sum::<f64>() - 1.0).abs() < 1e-9);
-        let mut q = vec![0.0; n * n];
-        for i in 0..n {
-            let mut diag = 0.0;
-            for j in 0..n {
-                if i != j {
-                    let r = exch[i * n + j] * pi[j];
-                    q[i * n + j] = r;
-                    diag += r;
-                }
-            }
-            q[i * n + i] = -diag;
-        }
-        // Normalize so sum_i pi_i * (-Q_ii) = 1 (one expected substitution / unit).
-        let mu: f64 = (0..n).map(|i| -pi[i] * q[i * n + i]).sum();
-        if mu > 0.0 {
-            for x in q.iter_mut() {
-                *x /= mu;
-            }
-        }
+        let generator=normalized_generator(&pi,exch);
+        Self::from_normalized_generator(pi,generator)
+    }
 
+    pub(crate) fn from_normalized_generator(pi: Vec<f64>, generator: Mat) -> Self {
+        let n=pi.len();
+        let q=&generator.data;
         // Symmetrize: S = Pi^{1/2} Q Pi^{-1/2}.
         let sqrt_pi: Vec<f64> = pi.iter().map(|&p| p.sqrt()).collect();
         let mut s = vec![0.0; n * n];
@@ -148,7 +164,7 @@ impl ReversibleModel {
                 u_inv[i * n + j] = vmat[j * n + i] * sqrt_pi[j];
             }
         }
-        ReversibleModel { n, pi, eigvals, u, u_inv, generator: Mat { n, data: q } }
+        ReversibleModel { n, pi, eigvals, u, u_inv, generator }
     }
 
     pub fn n_states(&self) -> usize {
@@ -293,6 +309,29 @@ mod tests {
         }
         let z=chain.transition(0.0);
         assert_eq!(z, Mat::identity(3).data);
+    }
+
+    #[test]
+    fn reversible_exchangeability_common_scale_is_irrelevant() {
+        let pi=vec![0.2,0.3,0.5];
+        let exch=[0.,1.,2.,1.,0.,3.,2.,3.,0.];
+        let ordinary=ReversibleModel::new(pi.clone(), &exch);
+        for scale in [f64::from_bits(1), f64::from_bits(32), 1e-300, 1e300] {
+            let scaled=exch.map(|x| x*scale);
+            let model=ReversibleModel::new(pi.clone(), &scaled);
+            let observed=model.generator.at(0,1);
+            let expected=0.3/1.42;
+            println!("scale={scale:e}: Q01={observed:e} expected={expected:e}");
+            assert!((observed/expected-1.).abs()<1e-12);
+            for t in [1e-20, 0.5, 4.] {
+                let reference=ordinary.transition(t);
+                let actual=model.transition(t);
+                for (a,b) in actual.iter().zip(reference) {
+                    assert!(a.is_finite() && (*a-b).abs() <= 1e-11*b.abs().max(1e-20),
+                            "scale={scale:e} t={t} observed={a:e} expected={b:e}");
+                }
+            }
+        }
     }
 
     #[test]
