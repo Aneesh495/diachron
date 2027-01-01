@@ -18,18 +18,32 @@ def exponential_logpdf(x: float, rate: float) -> float:
     return math.log(rate) - rate * x
 
 
+_LOG_SQRT_2PI = 0.5 * math.log(2 * math.pi)
+
+
+def _normal_kernel(x: float, mu: float, sigma: float) -> float:
+    if not math.isfinite(mu) or not math.isfinite(sigma) or sigma <= 0:
+        raise ValueError("normal parameters must be finite, with positive scale")
+    if not math.isfinite(x):
+        return float("-inf")
+    delta = x - mu
+    # Opposite extreme signs can overflow subtraction before scaling.
+    z = delta / sigma if math.isfinite(delta) else x / sigma - mu / sigma
+    # Multiply one factor by 1/2 first; an unrepresentable raw z**2
+    # does not necessarily imply an unrepresentable log density.
+    return (-0.5 * z) * z - math.log(sigma) - _LOG_SQRT_2PI
+
+
 def lognormal_logpdf(x: float, mu: float, sigma: float) -> float:
     """log density of LogNormal(mu, sigma) at x > 0."""
-    if x <= 0:
+    if x <= 0 or not math.isfinite(x):
         return float("-inf")
-    return (
-        -math.log(x * sigma * math.sqrt(2 * math.pi))
-        - (math.log(x) - mu) ** 2 / (2 * sigma * sigma)
-    )
+    logx = math.log(x)
+    return _normal_kernel(logx, mu, sigma) - logx
 
 
 def normal_logpdf(x: float, mu: float, sigma: float) -> float:
-    return -0.5 * ((x - mu) / sigma) ** 2 - math.log(sigma * math.sqrt(2 * math.pi))
+    return _normal_kernel(x, mu, sigma)
 
 
 def uniform_interval_logpdf(x: float, low: float, high: float) -> float:
