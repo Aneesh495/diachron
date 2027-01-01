@@ -127,8 +127,8 @@ class MoveSet:
 
         Picks an internal child `c` of a node `p`, a sibling `sib` of `c` under
         `p`, and a child `gc` of `c`, then swaps `sib` and `gc`. The move is its
-        own inverse under symmetric selection, so the Hastings term is zero. It
-        is rejected if it would make a child older than its parent.
+        own inverse, but unary nodes can change the number of eligible edges.
+        The Hastings term is log(forward count / reverse count). It is rejected if it would make a child older than its parent.
         """
         ch = tree.children()
         candidates = []
@@ -157,7 +157,12 @@ class MoveSet:
         # Rewire parent pointers.
         tree.parent[sib] = c
         tree.parent[gc] = p
-        return MoveResult(0.0, True)
+        reverse_children = tree.children()
+        reverse_count = sum(
+            tree.parent[node] >= 0 and len(reverse_children[tree.parent[node]]) >= 2
+            for node in tree.internal_nodes()
+        )
+        return MoveResult(math.log(len(candidates)) - math.log(reverse_count), True)
 
     def spr(self, tree: PhyloTree, rng, *, resample_height: bool = False) -> MoveResult:
         """Use the native attachment-age move when requested.

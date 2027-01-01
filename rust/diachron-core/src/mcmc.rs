@@ -104,11 +104,18 @@ pub fn slide_node_height(
     Proposal { log_hastings: 0.0, valid: true }
 }
 
+/// Number of selectable internal edges with a parent of degree at least two.
+pub(crate) fn nni_candidate_count(tree: &Tree) -> usize {
+    tree.nodes.iter().enumerate().filter(|(c, node)| {
+        !tree.is_tip(*c) && node.parent.is_some_and(|p| tree.nodes[p].children.len() >= 2)
+    }).count()
+}
+
 /// Nearest-neighbor interchange. Picks an internal edge (parent p with child c,
 /// both internal) and swaps one child of c with the sibling of c under p. This
 /// is the canonical topology move on rooted trees; it is its own inverse with
-/// equal selection probability in the symmetric regime used here, so the
-/// Hastings term is zero. The move preserves node times by keeping heights and
+/// equal selection probability when the candidate-edge count is invariant.
+/// Unary nodes can change that count, requiring the forward/reverse ratio. The move preserves node times by keeping heights and
 /// recomputing branch lengths; if the swap would violate time ordering it is
 /// rejected.
 pub fn nni(state: &mut State, rng: &mut Rng) -> Proposal {
@@ -171,7 +178,9 @@ pub fn nni(state: &mut State, rng: &mut Rng) -> Proposal {
     state.tree.nodes[sib].parent = Some(c);
     state.tree.nodes[gc].parent = Some(p);
     state.tree.set_branch_lengths_from_heights();
-    Proposal { log_hastings: 0.0, valid: true }
+    let reverse_count = nni_candidate_count(&state.tree);
+    // The selected edge and both endpoint degrees survive the swap.
+    Proposal { log_hastings: (candidates.len() as f64).ln() - (reverse_count as f64).ln(), valid: true }
 }
 
 /// Detach a child, suppress its binary parent, and choose an eligible

@@ -317,8 +317,10 @@ impl NativeChain {
 
         // Apply swap.
         self.apply_nni(p, c, sib, gc);
+        let reverse_count = crate::mcmc::nni_candidate_count(&self.tree);
+        let log_hastings = (candidates.len() as f64).ln() - (reverse_count as f64).ln();
         let lp = self.evaluate();
-        if self.accept(lp, 0.0) {
+        if self.accept(lp, log_hastings) {
             self.log_post = lp;
             true
         } else {
