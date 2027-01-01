@@ -27,3 +27,31 @@ did not move the root-age estimate materially (Note 10). That does not make the
 correction optional; it changes likelihood values and the relative fit of
 constant-heavy versus variable-heavy regimes, which matters for model comparison
 even where it does not move a particular scalar endpoint.
+
+### Rare retention mass
+
+The native binary scorer retains the six-state count automaton (presence
+count capped at two, plus a flag indicating any observed absence). In
+ordinary probability space the root-supported selected buckets can all
+underflow, even though every transition is representable. When the mixed
+selection probability falls below the smallest normal binary64 number,
+the scorer repeats the selected-count recurrence in the log semiring:
+each child projection uses log-sum-exp over states, the bucket convolution
+uses addition and log-sum-exp, and the root prior, contact weights and
+rate average are combined before the final conditional likelihood ratio.
+Exactly impossible bucket paths remain negative infinity. The fallback
+cost is linear in nodes, rate categories and contact components for a
+fixed six-bucket automaton; the ordinary cached mixture remains unchanged.
+This cannot recover a transition already rounded to zero. The reverse
+gradient still uses probability-space count messages and explicitly
+rejects a component requiring the log fallback rather than returning a
+misleading gradient. Conditional simulation remains probability-space
+and does not yet support rare-event log-space sampling.
+
+The native regression fixes a three-tip star with a pinned absent root,
+gain probability of approximately 5e-201 and two-present/one-absent
+retention. Each of the three permutations has conditional log mass
+(-\log 3), even though all unconditioned masses are below binary64
+range. A separately enumerated rare weighted-copy case exercises
+the contact normalizer and inconsistent copy states. Zero-length
+branches remain genuinely impossible.

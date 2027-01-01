@@ -122,7 +122,14 @@ impl SelectionWorkspace {
         let root = plan.tree.root;
         let mass = root_retention(&self.inside[root], minimum, &prior);
         gradient.fill(0.0);
-        if mass <= 0.0 {
+        if mass < f64::MIN_POSITIVE {
+            // The primal log-semiring may retain nonzero mass while this
+            // reverse pass is still in probability space. Do not silently
+            // drop a component from a mixed selection gradient.
+            if super::log_retained_probability(plan,multiplicity,minimum,&prior).is_finite() {
+                gradient.fill(f64::NAN);
+                return f64::NAN;
+            }
             return f64::NEG_INFINITY;
         }
         let mut unit = [0.0; COUNT_BUCKETS];
@@ -353,4 +360,28 @@ mod rare_gradient_tests {
         let value=workspace.score(&plan,&column,prior,&vec![[0.5,0.5];tree.nodes.len()],&mut gradient);
         assert!(value.is_nan() && gradient.iter().all(|x|x.is_nan()));
     }
+    
+    #[test]
+    fn rare_selection_never_silently_drops_a_log_supported_gradient_component() {
+        let mut tree=Tree::new();
+        let root=tree.add_node(None,0.0,None);
+        for taxon in 0..3 {
+            tree.add_node(Some(root),1e-200,Some(taxon));
+        }
+        tree.root=root;
+        let model=BinaryGainLoss::new(0.5,0.5);
+        let plan=PruningPlan::new(&tree,&model,1.0);
+        let prior=[1.0,0.0];
+        let counts=[1,1,1];
+        assert!(super::super::log_retained_probability(&plan,&counts,2,&prior).is_finite());
+        let mut work=SelectionWorkspace::new(tree.nodes.len());
+        let mut gradient=vec![0.0;tree.nodes.len()];
+        let value=work.score(&plan,&counts,2,prior,&vec![[0.5,0.5];tree.nodes.len()],&mut gradient);
+        assert!(value.is_nan() && gradient.iter().all(|x|x.is_nan()));
+        let mut mixture=Mixture::new(tree.nodes.len());
+        mixture.add(0.0,&vec![0.0;tree.nodes.len()]);
+        mixture.add(value,&gradient);
+        assert!(mixture.log_mass.is_nan() && mixture.gradient.iter().all(|x|x.is_nan()));
+    }
+
 }
