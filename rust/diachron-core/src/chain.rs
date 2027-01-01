@@ -211,16 +211,33 @@ impl NativeChain {
             None => f64::INFINITY,
         };
         let window = self.time_window_frac * self.tree.nodes[self.tree.root].height.max(1.0);
-        let step = (self.rng.next_f64() - 0.5) * 2.0 * window;
-        let proposed = self.tree.nodes[node].height + step;
-        if proposed <= lower + 1e-9 || (upper.is_finite() && proposed >= upper - 1e-9) {
+        if !window.is_finite() || window <= 0.0 {
             return false;
         }
+        let step = (self.rng.next_f64() - 0.5) * 2.0 * window;
         let old = self.tree.nodes[node].height;
+        let proposed = old + step;
+        if !proposed.is_finite() || proposed <= lower + 1e-9 ||
+            (upper.is_finite() && proposed >= upper - 1e-9) {
+            return false;
+        }
+        // Non-root slides leave the root-scaled proposal width unchanged.
+        // A root slide changes that width. Without reverse support the
+        // Hastings ratio is zero; otherwise uniform proposal densities
+        // have ratio forward_width / reverse_width.
+        let mut log_hastings = 0.0;
+        if node == self.tree.root {
+            let reverse_window = self.time_window_frac * proposed.max(1.0);
+            if !reverse_window.is_finite() || reverse_window <= 0.0 ||
+                (proposed - old).abs() > reverse_window {
+                return false;
+            }
+            log_hastings = window.ln() - reverse_window.ln();
+        }
         self.tree.nodes[node].height = proposed;
         self.tree.set_branch_lengths_from_heights();
         let lp = self.evaluate();
-        if self.accept(lp, 0.0) {
+        if self.accept(lp, log_hastings) {
             self.log_post = lp;
             true
         } else {

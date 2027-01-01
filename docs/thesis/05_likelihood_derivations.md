@@ -75,3 +75,25 @@ child-pair contrast contributes a Gaussian density. This integrates out all
 internal locations in closed form and gives the exact likelihood of contrasts under the stated planar
 Gaussian model, the continuous counterpart of the discrete
 pruning recursion.
+
+### Native root-slide proposal density
+
+The native Rust chain draws a scalar time displacement uniformly from
+[-w(h), w(h)] where w(h)=f max(h,1), h is the current root height and f is
+its fixed (post-warmup) proposal fraction. A non-root node move leaves h
+unchanged and is symmetric. When moving the root from h to h', however,
+the reverse proposal has width w(h'). If |h'-h| > w(h'), the reverse
+proposal density is zero and the move must be rejected before changing
+state. Otherwise q(h|h')/q(h'|h)=w(h)/w(h'), so the log Hastings correction
+is log w(h) - log w(h'). Truncation by *rejection*, not resampling, lets
+these uniform proposal densities remain unnormalized by the feasible
+interval; invalid ages still have no chance of publication.
+
+The native regression compares actual accepted moves and RNG state to an
+independent literal proposal-density oracle on a two-tip, unobserved
+constant-size coalescent with root density proportional to exp(-h/N).
+It enumerates 384 deterministic cases over three heights, two proposal
+fractions and 64 seeds, including reverse-support rejection and reversible
+moves in both directions. This establishes the tested transition rule,
+not empirical convergence of a linguistic dataset or other kernels.
+The Python slide's separate invariant-width construction is unchanged.
