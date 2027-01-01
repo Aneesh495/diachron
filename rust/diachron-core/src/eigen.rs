@@ -21,7 +21,14 @@ use crate::linalg::Mat;
 /// Eigendecomposition of a real symmetric n-by-n matrix (row-major).
 /// Returns (eigenvalues, eigenvectors-as-columns row-major).
 pub fn jacobi_symmetric(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
-    let mut a = a_in.to_vec();
+    // Normalize before squared off-diagonal norms and rotations. A
+    // common scale must not decide whether an eigenspace is diagonal.
+    let scale = a_in.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    let mut a: Vec<f64> = if scale > 0.0 && scale.is_finite() {
+        a_in.iter().map(|x| x / scale).collect()
+    } else {
+        a_in.to_vec()
+    };
     // V starts as the identity and accumulates the rotations.
     let mut v = vec![0.0; n * n];
     for i in 0..n {
@@ -48,8 +55,14 @@ pub fn jacobi_symmetric(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
                 let app = a[p * n + p];
                 let aqq = a[q * n + q];
                 // Compute the rotation angle.
-                let theta = (aqq - app) / (2.0 * apq);
-                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                // Equivalent stable Jacobi root without squaring a
+                // potentially enormous ratio of diagonal gap to off-diagonal.
+                let delta = 0.5 * (aqq - app);
+                let t = if delta == 0.0 {
+                    1.0
+                } else {
+                    delta.signum() * apq / (delta.abs() + delta.hypot(apq))
+                };
                 let c = 1.0 / (t * t + 1.0).sqrt();
                 let s = t * c;
                 // Apply rotation to rows/cols p and q.
@@ -76,7 +89,9 @@ pub fn jacobi_symmetric(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
         }
     }
 
-    let eigvals: Vec<f64> = (0..n).map(|i| a[i * n + i]).collect();
+    let eigvals: Vec<f64> = (0..n).map(|i| {
+        if scale > 0.0 && scale.is_finite() { a[i*n+i]*scale } else { a[i*n+i] }
+    }).collect();
     (eigvals, v)
 }
 
