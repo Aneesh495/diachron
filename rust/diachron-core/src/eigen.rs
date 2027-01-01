@@ -332,6 +332,44 @@ mod tests {
         assert!((p[2]+p[3]-expected).abs()<1e-8, "slow intercomponent mode lost: {p:?}");
     }
 
+
+    #[test]
+    fn jacobi_is_invariant_to_representable_common_matrix_scale() {
+        for scale in [1e-250_f64, 1e-120, 1.0, 1e120, 1e250] {
+            let (mut vals, vectors)=jacobi_symmetric(&[2.0*scale,scale,scale,2.0*scale],2);
+            vals.sort_by(f64::total_cmp);
+            println!("Jacobi scale {scale:e}: relative eigenvalues {:?}", vals.iter().map(|v|v/scale).collect::<Vec<_>>());
+            assert!((vals[0]/scale-1.0).abs()<1e-12 && (vals[1]/scale-3.0).abs()<1e-12,
+                    "Jacobi discarded the off-diagonal at scale {scale:e}");
+            for col in 0..2 {
+                let x=vectors[col]; let y=vectors[2+col];
+                let lambda=2.0+2.0*x*y;
+                assert!((2.0*x+y-lambda*x).abs()<1e-12);
+                assert!((x+2.0*y-lambda*y).abs()<1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn slow_disconnected_three_state_component_retains_internal_modes() {
+        for scale in [1e-18_f64,1e-100,1e-250] {
+            let mut exch=vec![0.0;25];
+            for (i,j,r) in [(0,1,scale),(1,2,scale),(3,4,1.0)] {
+                exch[i*5+j]=r; exch[j*5+i]=r;
+            }
+            let model=ReversibleModel::new(vec![0.2;5],&exch);
+            let r=model.generator.at(0,1);
+            let p=model.transition(1.0/r);
+            let expected=[1.0/3.0+0.5*(-1.0_f64).exp()+(-3.0_f64).exp()/6.0,
+                          (1.0-(-3.0_f64).exp())/3.0,
+                          1.0/3.0-0.5*(-1.0_f64).exp()+(-3.0_f64).exp()/6.0,0.0,0.0];
+            println!("slow component scale={scale:e}: actual={:?} expected={expected:?}", &p[0..5]);
+            for (got,want) in p[0..5].iter().zip(expected) {
+                assert!((got-want).abs()<1e-10, "slow component internal mode mismatch");
+            }
+        }
+    }
+
     #[test]
     fn jacobi_diagonalizes_known_matrix() {
         // 2x2 symmetric [[2,1],[1,2]] has eigenvalues 1 and 3.
