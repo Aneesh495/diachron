@@ -65,3 +65,18 @@ def test_invalid_pruning_inputs_raise_value_error():
         _core.block_log_likelihood(*tree, "binary", [0.4, 0.4], [[0, 1]], [0.9, 0.9])
     with pytest.raises(ValueError, match="equilibrium frequencies"):
         _core.block_log_likelihood(*tree, "f81", [0.1, 0.2, 0.7], [[0, 1]], [0.5, 0.5])
+
+
+def test_gtr_thin_branch_two_hop_likelihood_retains_mass():
+    import math
+    from diachron import _core
+
+    t = 1e-20
+    # Symmetric three-state chain 0--1--2, stationary masses 1/3.
+    # The normalized neighbor rate is 3/4; 0->2 needs two jumps.
+    params = [3., 1., 1/3, 1/3, 1/3, 0.,1.,0., 1.,0.,1., 0.,1.,0.]
+    value = _core.char_log_likelihood([-1,0,0], [0.,t,t], [t,0.,0.],
+                                      [-1,0,1], 0, "gtr", params, [2,-1], [1.,0.,0.])
+    expected = math.log(0.5 * 0.75**2 * t**2)
+    print(f"GTR thin two-hop log likelihood: {value}, expected {expected}")
+    assert abs(value - expected) < 1e-10

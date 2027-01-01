@@ -16,6 +16,8 @@
 //! The Jacobi rotation, the sweep schedule, and the reconstruction are
 //! implemented here and validated against the matrix-exponential route.
 
+use crate::linalg::Mat;
+
 /// Eigendecomposition of a real symmetric n-by-n matrix (row-major).
 /// Returns (eigenvalues, eigenvectors-as-columns row-major).
 pub fn jacobi_symmetric(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
@@ -85,6 +87,7 @@ pub struct ReversibleModel {
     n: usize,
     pi: Vec<f64>,
     eigvals: Vec<f64>,
+    generator: Mat,
     // U (columns are right eigenvectors of Q) and U_inv, row-major.
     u: Vec<f64>,
     u_inv: Vec<f64>,
@@ -145,7 +148,7 @@ impl ReversibleModel {
                 u_inv[i * n + j] = vmat[j * n + i] * sqrt_pi[j];
             }
         }
-        ReversibleModel { n, pi, eigvals, u, u_inv }
+        ReversibleModel { n, pi, eigvals, u, u_inv, generator: Mat { n, data: q } }
     }
 
     pub fn n_states(&self) -> usize {
@@ -159,6 +162,39 @@ impl ReversibleModel {
     /// Transition matrix P(t) = U exp(Lambda t) U^{-1}, row-major.
     pub fn transition(&self, t: f64) -> Vec<f64> {
         let n = self.n;
+        if t == 0.0 {
+            return Mat::identity(n).data;
+        }
+        // Spectral reconstruction subtracts order-one terms off diagonal,
+        // destroying very small direct and multiple-jump probabilities.
+        // For thin branches use a nonnegative Poisson/uniformization sum:
+        // P = exp(-tau) sum_k tau^k/k! (I + Q/lambda)^k.
+        // Retain at least n-1 terms (all possible shortest paths), plus
+        // a conservative tail for tau <= 0.01. All terms are nonnegative.
+        let lambda=(0..n).map(|i| -self.generator.at(i,i)).fold(0.0_f64,f64::max);
+        let tau=lambda*t;
+        if lambda.is_finite() && lambda>0.0 && tau.is_finite() && (0.0..=0.01).contains(&tau) {
+            let mut jump=Mat::identity(n);
+            for i in 0..n {
+                for j in 0..n {
+                    let entry=jump.at(i,j)+self.generator.at(i,j)/lambda;
+                    jump.set(i,j,entry.max(0.0));
+                }
+            }
+            let mut power=Mat::identity(n);
+            let mut weight=(-tau).exp();
+            let mut result=power.clone();
+            result.scale(weight);
+            for k in 1..=(n+16) {
+                weight *= tau/(k as f64);
+                if weight==0.0 {break;}
+                power=power.matmul(&jump);
+                for (sum, value) in result.data.iter_mut().zip(&power.data) {
+                    *sum += weight*value;
+                }
+            }
+            return result.data;
+        }
         let exp_lambda: Vec<f64> = self.eigvals.iter().map(|&l| {
             if l >= 0.0 { 1.0 } else { (l * t).exp() }
         }).collect();
@@ -237,6 +273,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn thin_reversible_branches_preserve_direct_and_two_hop_mass() {
+        let two = ReversibleModel::new(vec![0.5, 0.5], &[0., 1., 1., 0.]);
+        let chain = ReversibleModel::new(vec![1.0/3.0; 3],
+            &[0.,1.,0., 1.,0.,1., 0.,1.,0.]);
+        for t in [1e-12_f64, 1e-20, 1e-100] {
+            let direct = two.transition(t)[1];
+            let expected = -0.5 * (-2.0*t).exp_m1();
+            let two_hop = chain.transition(t)[2];
+            let leading = 0.5 * 0.75 * 0.75 * t * t;
+            println!("thin t={t:e}: direct={direct:e} expected={expected:e}; twohop={two_hop:e} leading={leading:e}");
+            assert!((direct/expected-1.0).abs()<1e-12);
+            // The omitted terms in the independent Taylor leading term
+            // are O(t) relative at these times.
+            assert!((two_hop/leading-1.0).abs()<1e-10);
+        }
+        let z=chain.transition(0.0);
+        assert_eq!(z, Mat::identity(3).data);
     }
 
     #[test]
