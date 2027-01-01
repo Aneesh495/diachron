@@ -357,52 +357,61 @@ fn log_add_mass(a: f64, b: f64) -> f64 {
     peak + (a.min(b)-peak).exp().ln_1p()
 }
 
-fn log_retained_probability(
-    plan: &PruningPlan<'_>, multiplicity: &[usize], minimum: usize, prior: &[f64],
-) -> f64 {
-    let empty = [f64::NEG_INFINITY; COUNT_BUCKETS];
-    let mut messages = vec![[empty; 2]; plan.tree.nodes.len()];
-    for &node in &plan.order {
-        let mut mass = [empty; 2];
-        if let Some(taxon) = plan.tree.nodes[node].taxon {
-            let copies = multiplicity[taxon];
-            mass[0][if copies > 0 { ZERO_FLAG } else { 0 }] = 0.0;
-            mass[1][copies.min(2)] = 0.0;
-        } else {
-            mass[0][0] = 0.0;
-            mass[1][0] = 0.0;
-            for &child in &plan.tree.nodes[node].children {
-                let transition = &plan.transitions[child];
-                for state in 0..2 {
-                    let (p0,p1) = (transition.at(state,0),transition.at(state,1));
-                    if !p0.is_finite() || !p1.is_finite() || p0<0.0 || p1<0.0 {
-                        return f64::NAN;
-                    }
-                    let (l0,l1) = (p0.ln(),p1.ln());
-                    let mut projected = empty;
-                    for (k, value) in projected.iter_mut().enumerate() {
-                        *value = log_add_mass(l0+messages[child][0][k],
-                                              l1+messages[child][1][k]);
-                    }
-                    let mut combined = empty;
-                    for (a, &left) in mass[state].iter().enumerate() {
-                        if left == f64::NEG_INFINITY { continue; }
-                        for (b, &right) in projected.iter().enumerate() {
-                            if right == f64::NEG_INFINITY { continue; }
-                            let k=combine_bucket(a,b);
-                            combined[k]=log_add_mass(combined[k],left+right);
-                        }
-                    }
-                    mass[state]=combined;
+fn log_combine_counts(left:&Counts,right:&Counts)->Counts{
+    let mut combined=[f64::NEG_INFINITY;COUNT_BUCKETS];
+    for(a,&l) in left.iter().enumerate(){
+        if l==f64::NEG_INFINITY{continue;}
+        for(b,&r) in right.iter().enumerate(){
+            if r==f64::NEG_INFINITY{continue;}
+            let k=combine_bucket(a,b);
+            combined[k]=log_add_mass(combined[k],l+r);
+        }
+    }
+    combined
+}
+
+fn log_child_counts(plan:&PruningPlan<'_>,child:usize,state:usize,message:&StateCounts)->Option<Counts>{
+    let transition=&plan.transitions[child];
+    let (p0,p1)=(transition.at(state,0),transition.at(state,1));
+    if !p0.is_finite()||!p1.is_finite()||p0<0.0||p1<0.0{return None;}
+    let (l0,l1)=(p0.ln(),p1.ln());
+    let mut result=[f64::NEG_INFINITY;COUNT_BUCKETS];
+    for(k,v) in result.iter_mut().enumerate(){
+        *v=log_add_mass(l0+message[0][k],l1+message[1][k]);
+    }
+    Some(result)
+}
+
+fn log_count_messages(plan:&PruningPlan<'_>,multiplicity:&[usize])->Option<Vec<StateCounts>>{
+    let empty=[f64::NEG_INFINITY;COUNT_BUCKETS];
+    let mut messages=vec![[empty;2];plan.tree.nodes.len()];
+    for &node in &plan.order{
+        let mut mass=[empty;2];
+        if let Some(taxon)=plan.tree.nodes[node].taxon{
+            let copies=multiplicity[taxon];
+            mass[0][if copies>0{ZERO_FLAG}else{0}]=0.0;
+            mass[1][copies.min(2)]=0.0;
+        }else{
+            mass[0][0]=0.0;mass[1][0]=0.0;
+            for &child in &plan.tree.nodes[node].children{
+                for(state,left) in mass.iter_mut().enumerate(){
+                    *left=log_combine_counts(left,&log_child_counts(plan,child,state,&messages[child])?);
                 }
             }
         }
         messages[node]=mass;
     }
-    let mut total = f64::NEG_INFINITY;
-    for (state, &weight) in prior.iter().enumerate() {
-        if !weight.is_finite() || weight<0.0 { return f64::NAN; }
-        for &bucket in &messages[plan.tree.root][state][ZERO_FLAG+minimum..] {
+    Some(messages)
+}
+
+fn log_retained_probability(
+    plan: &PruningPlan<'_>, multiplicity: &[usize], minimum: usize, prior: &[f64],
+) -> f64 {
+    let Some(messages)=log_count_messages(plan,multiplicity) else{return f64::NAN;};
+    let mut total=f64::NEG_INFINITY;
+    for(state,&weight) in prior.iter().enumerate(){
+        if !weight.is_finite()||weight<0.0{return f64::NAN;}
+        for &bucket in &messages[plan.tree.root][state][ZERO_FLAG+minimum..]{
             total=log_add_mass(total,weight.ln()+bucket);
         }
     }
@@ -583,6 +592,68 @@ fn retained_assignment(
     Some(leaves)
 }
 
+// Scale a finite log distribution before drawing one categorical sample.
+// True zero remains zero; a subnormal absolute normalizer is no obstacle.
+fn normalize_log_weights(weights:&mut[f64])->bool{
+    if weights.iter().any(|w|w.is_nan()||*w==f64::INFINITY){return false;}
+    let peak=weights.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+    if peak==f64::NEG_INFINITY{return false;}
+    for w in weights{*w=(*w-peak).exp();}
+    true
+}
+
+fn log_retained_assignment(
+    plan:&PruningPlan<'_>,messages:&[StateCounts],prior:&[f64],
+    minimum:usize,rng:&mut crate::rng::Rng,
+)->Option<Vec<i64>>{
+    let root=plan.tree.root;
+    let empty=[f64::NEG_INFINITY;COUNT_BUCKETS];
+    let mut weights=[f64::NEG_INFINITY;2*COUNT_BUCKETS];
+    for state in 0..2{
+        for bucket in 0..COUNT_BUCKETS{
+            if minimum==0||bucket>=ZERO_FLAG+minimum{
+                weights[state*COUNT_BUCKETS+bucket]=prior[state].ln()+messages[root][state][bucket];
+            }
+        }
+    }
+    if !normalize_log_weights(&mut weights){return None;}
+    let first=choose_weight(&weights,rng)?;
+    let mut pending=vec![(root,first/COUNT_BUCKETS,first%COUNT_BUCKETS)];
+    let mut leaves=vec![0;plan.tree.n_tips()];
+    while let Some((node,state,mut bucket))=pending.pop(){
+        if let Some(taxon)=plan.tree.nodes[node].taxon{
+            leaves[taxon]=state as i64;
+            continue;
+        }
+        let children=&plan.tree.nodes[node].children;
+        let mut prefix=Vec::with_capacity(children.len()+1);
+        let mut unit=empty;unit[0]=0.0;prefix.push(unit);
+        for(index,&child) in children.iter().enumerate(){
+            prefix.push(log_combine_counts(&prefix[index],&log_child_counts(plan,child,state,&messages[child])?));
+        }
+        for(index,&child) in children.iter().enumerate().rev(){
+            let transition=&plan.transitions[child];
+            let mut choices=[f64::NEG_INFINITY;2*COUNT_BUCKETS*COUNT_BUCKETS];
+            for child_state in 0..2{
+                let log_p=transition.at(state,child_state).ln();
+                for a in 0..COUNT_BUCKETS{
+                    for b in 0..COUNT_BUCKETS{
+                        if combine_bucket(a,b)==bucket{
+                            let slot=(child_state*COUNT_BUCKETS+a)*COUNT_BUCKETS+b;
+                            choices[slot]=prefix[index][a]+log_p+messages[child][child_state][b];
+                        }
+                    }
+                }
+            }
+            if !normalize_log_weights(&mut choices){return None;}
+            let chosen=choose_weight(&choices,rng)?;
+            pending.push((child,chosen/(COUNT_BUCKETS*COUNT_BUCKETS),chosen%COUNT_BUCKETS));
+            bucket=(chosen/COUNT_BUCKETS)%COUNT_BUCKETS;
+        }
+    }
+    Some(leaves)
+}
+
 fn observation_multiplicity(mask: &[bool], contact: Option<&(usize, usize, f64)>) -> Vec<usize> {
     let mut counts: Vec<_> = mask.iter().map(|&observed| usize::from(observed)).collect();
     if let Some(&(donor, recipient, _)) = contact {
@@ -604,7 +675,7 @@ pub fn binary_conditioned_draws(
 
     let plans: Vec<_> = rates.iter().map(|rate| PruningPlan::new(tree, model, *rate)).collect();
     let components = contacts.len() + 1;
-    let mut mixtures = HashMap::<Vec<bool>, Vec<f64>>::new();
+    let mut mixtures = HashMap::<Vec<bool>, (Vec<f64>,bool)>::new();
     let mut requests = BTreeMap::<(Vec<bool>, usize), Vec<usize>>::new();
     for (index, mask) in masks.iter().enumerate() {
         if !mixtures.contains_key(mask) {
@@ -626,9 +697,27 @@ pub fn binary_conditioned_draws(
                     weights.push(mass * intensity);
                 }
             }
-            mixtures.insert(mask.clone(), weights);
+            let mass_sum=weights.iter().sum::<f64>();
+            let log_mode=mass_sum<f64::MIN_POSITIVE;
+            if log_mode {
+                // Recompute every component before normalizing relative
+                // weights; individual low masses may all have rounded to zero.
+                weights.clear();
+                for plan in &plans{
+                    for component in 0..components{
+                        let contact=component.checked_sub(1).map(|edge|&contacts[edge]);
+                        let intensity=contact.map_or(1.0,|edge|edge.2);
+                        let log_mass=if minimum==0||intensity==0.0{0.0}else{
+                            log_retained_probability(plan,&observation_multiplicity(mask,contact),minimum,prior)
+                        };
+                        weights.push(log_mass+intensity.ln());
+                    }
+                }
+                if !normalize_log_weights(&mut weights){return Err("selection event has zero finite mass");}
+            }
+            mixtures.insert(mask.clone(),(weights,log_mode));
         }
-        let component = choose_weight(&mixtures[mask], rng)
+        let component = choose_weight(&mixtures[mask].0, rng)
             .ok_or("selection event has zero finite mass")?;
         requests.entry((mask.clone(), component)).or_default().push(index);
     }
@@ -636,10 +725,17 @@ pub fn binary_conditioned_draws(
     for ((mask, component), indices) in requests {
         let plan = &plans[component / components];
         let contact = (component % components).checked_sub(1).map(|edge| &contacts[edge]);
-        let messages = count_messages(plan, &observation_multiplicity(&mask, contact));
+        let multiplicity=observation_multiplicity(&mask,contact);
+        let (weights,log_mixture)=&mixtures[&mask];
+        let log_mode=*log_mixture||weights[component]<f64::MIN_POSITIVE;
+        let messages=if log_mode{
+            log_count_messages(plan,&multiplicity).ok_or("invalid log count messages")?
+        }else{count_messages(plan,&multiplicity)};
         for index in indices {
-            let mut leaves = retained_assignment(plan, &messages, prior, minimum, rng)
-                .ok_or("conditional assignment has zero finite mass")?;
+            let draw=if log_mode{
+                log_retained_assignment(plan,&messages,prior,minimum,rng)
+            }else{retained_assignment(plan,&messages,prior,minimum,rng)};
+            let mut leaves=draw.ok_or("conditional assignment has zero finite mass")?;
             if let Some(&(donor, recipient, _)) = contact {
                 leaves[recipient] = leaves[donor];
             }

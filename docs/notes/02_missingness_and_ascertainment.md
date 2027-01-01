@@ -45,8 +45,9 @@ fixed six-bucket automaton; the ordinary cached mixture remains unchanged.
 This cannot recover a transition already rounded to zero. The reverse
 gradient still uses probability-space count messages and explicitly
 rejects a component requiring the log fallback rather than returning a
-misleading gradient. Conditional simulation remains probability-space
-and does not yet support rare-event log-space sampling.
+misleading gradient. Conditional simulation uses the same log-count recurrence when the
+linear mixture mass is subnormal or zero; ordinary draws retain their
+original probability-space path and seeded order.
 
 The native regression fixes a three-tip star with a pinned absent root,
 gain probability of approximately 5e-201 and two-present/one-absent
@@ -55,3 +56,27 @@ retention. Each of the three permutations has conditional log mass
 range. A separately enumerated rare weighted-copy case exercises
 the contact normalizer and inconsistent copy states. Zero-length
 branches remain genuinely impossible.
+
+### Conditional simulation below the linear mass range
+
+For rare retained events, selecting mixture components by raw linear
+weights can produce an all-zero vector despite mathematically nonzero
+mass. The native sampler now recomputes the full mask/component mixture in
+the log semiring when its linear normalizer falls below the smallest normal
+binary64 number. Before each categorical draw it subtracts the finite
+maximum log weight and exponentiates relative weights. It samples the
+root state and selected count bucket, then walks child count splits
+backward using log prefix convolutions, log transition weights and log
+child messages. Thus the selected conditional law does not depend on
+representability of the unconditional retention probability. Exact zero
+remains impossible. For ordinary masses the existing seeded linear
+path is unchanged. Upward messages are still reused per mask/component.
+Time remains linear in tree size for a fixed six-bucket automaton; the
+log fallback costs more transcendental operations, not rejection draws.
+The method cannot recover a transition already rounded to zero and does
+not establish support for rare-event probability-space gradients.
+
+Native seeded draws exercise a pinned-root star with two rare gains:
+three equiprobable retained patterns and a separately enumerated 3:1:1
+weighted-copy distribution. Impossible masks and zero-length all-absent
+branches still return errors, not fabricated samples.
