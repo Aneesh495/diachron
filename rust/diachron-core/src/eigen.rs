@@ -16,6 +16,8 @@
 //! The Jacobi rotation, the sweep schedule, and the reconstruction are
 //! implemented here and validated against the matrix-exponential route.
 
+use crate::linalg::Mat;
+
 /// Eigendecomposition of a real symmetric n-by-n matrix (row-major).
 /// Returns (eigenvalues, eigenvectors-as-columns row-major).
 pub fn jacobi_symmetric(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
