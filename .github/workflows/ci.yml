@@ -47,6 +47,8 @@ jobs:
 
       - name: Rust unit tests
         run: cd rust/diachron-core && cargo test --locked --lib
+      - name: Matched two-state transition timing
+        run: cd rust/diachron-core && cargo test --locked --release --lib two_state_transition_timing -- --ignored --nocapture
 
       - name: Build extension
         run: . .venv/bin/activate && maturin develop --locked --release
