@@ -719,7 +719,7 @@ mod tests {
         // tip 1 can retain a single rare gain. Enumerate the three retained
         // patterns analytically in log space, with exact zero contact mass
         // for the two conflicting patterns.
-        let contact = [(0,1,1e-200)];
+        let contact = [(0,1,1e-200_f64)];
         let p = -0.5 * (-duration).exp_m1();
         let log_base = 2.0*p.ln() + (1.0-p).ln();
         let log_copy = p.ln() + (1.0-p).ln() + contact[0].2.ln();
