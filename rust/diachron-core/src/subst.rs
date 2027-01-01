@@ -17,7 +17,7 @@
 //! stated stationary distribution. Time is in the clock's rate units; branch
 //! lengths carry the calendar scaling elsewhere.
 
-use crate::eigen::ReversibleModel;
+use crate::eigen::{normalized_generator, ReversibleModel};
 use crate::linalg::{expm, Mat};
 
 /// A substitution model exposes its state count, stationary distribution, and a
@@ -50,30 +50,26 @@ impl Gtr {
         {
             return None;
         }
-        let mut q = Mat::zeros(n);
         for i in 0..n {
-            let mut outgoing = 0.0;
             for j in 0..n {
                 if i != j {
-                    let value = exchange[i * n + j];
-                    if !value.is_finite() || value < 0.0 || value != exchange[j * n + i] {
-                        return None;
-                    }
-                    let qij = value * pi[j];
-                    q.set(i, j, qij);
-                    outgoing += qij;
+                    let value=exchange[i*n+j];
+                    if !value.is_finite() || value<0.0 || value!=exchange[j*n+i] {return None;}
                 }
             }
-            q.set(i, i, -outgoing);
         }
-        let mean: f64 = pi.iter().enumerate().map(|(i, p)| -p * q.at(i, i)).sum();
-        if !mean.is_finite() || mean <= 0.0 {
+        let unit=normalized_generator(&pi,exchange);
+        let mean:f64=pi.iter().enumerate().map(|(i,p)| -p*unit.at(i,i)).sum();
+        // Reject unrepresentable or all-zero generators before eigensolving.
+        if !mean.is_finite() || (mean-1.0).abs()>1e-9 || unit.data.iter().any(|x|!x.is_finite()) {
             return None;
         }
-        q.scale(rate / mean);
+        let mut q=unit.clone();
+        q.scale(rate);
+        if q.data.iter().any(|x|!x.is_finite()) {return None;}
         Some(Self {
-            model: ReversibleModel::new(pi, exchange),
-            generator: q,
+            model: ReversibleModel::from_normalized_generator(pi,unit),
+            generator:q,
             rate,
         })
     }
@@ -253,6 +249,33 @@ pub fn transition_expm(model: &dyn SubstModel, t: f64) -> Mat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gtr_common_exchangeability_scale_preserves_public_generator_and_transition() {
+        let pi=vec![0.2,0.3,0.5];
+        let exchange=[0.,1.,2.,1.,0.,3.,2.,3.,0.];
+        let rate=2.5;
+        let reference=Gtr::new(pi.clone(), &exchange, rate).unwrap();
+        for scale in [f64::from_bits(1), f64::from_bits(32),1e-300,1e300] {
+            let model=Gtr::new(pi.clone(), &exchange.map(|x|x*scale), rate)
+                .expect("positive common exchangeability factor must not reject model");
+            let q=model.rate_matrix();
+            let mean:f64=pi.iter().enumerate().map(|(i,p)| -p*q.at(i,i)).sum();
+            println!("scale={scale:e}: public mean={mean:e} Q01={:e}",q.at(0,1));
+            assert!((mean/rate-1.).abs()<1e-12);
+            for i in 0..3 {
+                for j in 0..3 {
+                    assert!((q.at(i,j)-reference.rate_matrix().at(i,j)).abs()<1e-12);
+                }
+            }
+            let p=model.transition(0.4);
+            let viaexp=transition_expm(&model,0.4);
+            for i in 0..3 {for j in 0..3{
+                assert!((p.at(i,j)-viaexp.at(i,j)).abs()<1e-8);
+            }}
+        }
+        assert!(Gtr::new(pi, &[0.;9],rate).is_none());
+    }
 
     #[test]
     fn finite_binary_rate_sum_may_overflow_before_duration_scaling() {
