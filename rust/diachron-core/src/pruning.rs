@@ -346,6 +346,94 @@ fn retained_probability(
     root_retention(&messages[plan.tree.root], min_present, prior)
 }
 
+// Stable log-semiring version of the same capped count automaton.
+// The 6 buckets distinguish at least one absent observation and 0/1/2+
+// present observations, so no subtraction of nearly equal masses is needed.
+fn log_add_mass(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return f64::NAN; }
+    if a == f64::NEG_INFINITY { return b; }
+    if b == f64::NEG_INFINITY { return a; }
+    let peak = a.max(b);
+    peak + (a.min(b)-peak).exp().ln_1p()
+}
+
+fn log_retained_probability(
+    plan: &PruningPlan<'_>, multiplicity: &[usize], minimum: usize, prior: &[f64],
+) -> f64 {
+    let empty = [f64::NEG_INFINITY; COUNT_BUCKETS];
+    let mut messages = vec![[empty; 2]; plan.tree.nodes.len()];
+    for &node in &plan.order {
+        let mut mass = [empty; 2];
+        if let Some(taxon) = plan.tree.nodes[node].taxon {
+            let copies = multiplicity[taxon];
+            mass[0][if copies > 0 { ZERO_FLAG } else { 0 }] = 0.0;
+            mass[1][copies.min(2)] = 0.0;
+        } else {
+            mass[0][0] = 0.0;
+            mass[1][0] = 0.0;
+            for &child in &plan.tree.nodes[node].children {
+                let transition = &plan.transitions[child];
+                for state in 0..2 {
+                    let (p0,p1) = (transition.at(state,0),transition.at(state,1));
+                    if !p0.is_finite() || !p1.is_finite() || p0<0.0 || p1<0.0 {
+                        return f64::NAN;
+                    }
+                    let (l0,l1) = (p0.ln(),p1.ln());
+                    let mut projected = empty;
+                    for (k, value) in projected.iter_mut().enumerate() {
+                        *value = log_add_mass(l0+messages[child][0][k],
+                                              l1+messages[child][1][k]);
+                    }
+                    let mut combined = empty;
+                    for (a, &left) in mass[state].iter().enumerate() {
+                        if left == f64::NEG_INFINITY { continue; }
+                        for (b, &right) in projected.iter().enumerate() {
+                            if right == f64::NEG_INFINITY { continue; }
+                            let k=combine_bucket(a,b);
+                            combined[k]=log_add_mass(combined[k],left+right);
+                        }
+                    }
+                    mass[state]=combined;
+                }
+            }
+        }
+        messages[node]=mass;
+    }
+    let mut total = f64::NEG_INFINITY;
+    for (state, &weight) in prior.iter().enumerate() {
+        if !weight.is_finite() || weight<0.0 { return f64::NAN; }
+        for &bucket in &messages[plan.tree.root][state][ZERO_FLAG+minimum..] {
+            total=log_add_mass(total,weight.ln()+bucket);
+        }
+    }
+    total
+}
+
+fn log_selection_mixture(
+    plans: &[PruningPlan<'_>], contacts: &[(usize, usize, f64)],
+    observed: &[usize], minimum: usize, prior: &[f64],
+) -> f64 {
+    let mut total=f64::NEG_INFINITY;
+    let mut changed=observed.to_vec();
+    for plan in plans {
+        let base=log_retained_probability(plan,observed,minimum,prior);
+        total=log_add_mass(total,base);
+        for &(donor,recipient,intensity) in contacts {
+            if intensity == 0.0 { continue; }
+            let component=if observed[recipient]==0 { base } else {
+                changed[donor]+=1;
+                changed[recipient]=0;
+                let value=log_retained_probability(plan,&changed,minimum,prior);
+                changed[recipient]=observed[recipient];
+                changed[donor]=observed[donor];
+                value
+            };
+            total=log_add_mass(total,intensity.ln()+component);
+        }
+    }
+    total-(plans.len() as f64).ln()
+}
+
 struct ContactSelectionPath {
     affected: Vec<bool>,
     order: Vec<usize>,
@@ -632,7 +720,10 @@ pub fn binary_mixture_scores(
                             retained_probability(plan, &observed, min_present, root_prior)
                         }).sum::<f64>()
                     };
-                    (sum / plans.len() as f64).ln()
+                    let mean = sum / plans.len() as f64;
+                    if mean < f64::MIN_POSITIVE {
+                        log_selection_mixture(&plans, contacts, &observed, min_present, root_prior)
+                    } else { mean.ln() }
                 })
             };
             if !log_normalizer.is_finite() {

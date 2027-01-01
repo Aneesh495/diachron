@@ -122,7 +122,14 @@ impl SelectionWorkspace {
         let root = plan.tree.root;
         let mass = root_retention(&self.inside[root], minimum, &prior);
         gradient.fill(0.0);
-        if mass <= 0.0 {
+        if mass < f64::MIN_POSITIVE {
+            // The primal log-semiring may retain nonzero mass while this
+            // reverse pass is still in probability space. Do not silently
+            // drop a component from a mixed selection gradient.
+            if super::log_retained_probability(plan,multiplicity,minimum,&prior).is_finite() {
+                gradient.fill(f64::NAN);
+                return f64::NAN;
+            }
             return f64::NEG_INFINITY;
         }
         let mut unit = [0.0; COUNT_BUCKETS];
