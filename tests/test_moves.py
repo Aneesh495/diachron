@@ -158,3 +158,27 @@ def test_root_gap_scale_reverses_without_moving_other_dates():
     assert forward.valid and reverse.valid
     assert abs(forward.log_hastings + reverse.log_hastings) < 1e-15
     assert np.allclose(tree.heights, original, atol=1e-15)
+
+
+def test_nni_unary_edge_count_changes_forward_reverse_density():
+    from math import log, isclose
+    from diachron.models.tree import PhyloTree
+
+    class Choice:
+        def __init__(self, *sizes):
+            self.sizes = iter(sizes)
+
+        def below(self, n):
+            assert n == next(self.sizes)
+            return 0
+
+    tree = PhyloTree(
+        [-1, 0, 0, 1, 2, 2], [5.0, 4.0, 2.0, 0.0, 0.0, 0.0], [-1, -1, -1, 0, 1, 2]
+    )
+    original = tree.copy()
+    result = MoveSet().nni(tree, Choice(2, 1, 1))
+    assert result.valid and tree.parent == [-1, 0, 1, 0, 2, 2]
+    assert isclose(result.log_hastings, log(2))
+    reverse = MoveSet().nni(tree, Choice(1, 1, 1))
+    assert reverse.valid and tree == original
+    assert isclose(reverse.log_hastings, -log(2))

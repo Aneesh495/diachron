@@ -14,8 +14,7 @@ the Jacobian is shown to be doing real work.
 
 The root-scale move multiplies k internal node ages by a common factor, so its
 Jacobian is `factor^k` and the Hastings term is `k log(factor)`. The topology
-moves are the subtler case. NNI under symmetric selection is its own inverse, so
-its Hastings term is zero. Bounded SPR is not symmetric: the number of valid
+moves are the subtler case. NNI is its own inverse, but the choice of eligible internal edge need not be symmetric when unary nodes are present. If the chosen parent and child have degrees p and c, the probability of the specific swap is 1 / [N (p-1) c], for N eligible internal edges. The swap preserves both endpoint degrees, so the Hastings ratio is N_forward / N_reverse. In ordinary trees without unary internal nodes the eligible count is invariant and the term is zero. A labeled timed fixture with two eligible edges before the swap and one after gives log(2) forward and -log(2) reverse. Native Metropolis acceptance on its unchanged fixed-height target is 1/2 in the reverse direction; a 64-seed literal density control checks acceptance and RNG consumption. This establishes the proposal correction, not a biologically valid coalescent prior for unary trees. Bounded SPR is not symmetric: the number of valid
 regraft targets differs before and after, so the Hastings ratio is the log of
 that count ratio. Getting the valid-target set right is also a correctness matter
 beyond the ratio: an earlier SPR omitted the exclusions that prevent reattaching

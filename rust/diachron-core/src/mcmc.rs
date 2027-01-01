@@ -104,11 +104,18 @@ pub fn slide_node_height(
     Proposal { log_hastings: 0.0, valid: true }
 }
 
+/// Number of selectable internal edges with a parent of degree at least two.
+pub(crate) fn nni_candidate_count(tree: &Tree) -> usize {
+    tree.nodes.iter().enumerate().filter(|(c, node)| {
+        !tree.is_tip(*c) && node.parent.is_some_and(|p| tree.nodes[p].children.len() >= 2)
+    }).count()
+}
+
 /// Nearest-neighbor interchange. Picks an internal edge (parent p with child c,
 /// both internal) and swaps one child of c with the sibling of c under p. This
 /// is the canonical topology move on rooted trees; it is its own inverse with
-/// equal selection probability in the symmetric regime used here, so the
-/// Hastings term is zero. The move preserves node times by keeping heights and
+/// equal selection probability when the candidate-edge count is invariant.
+/// Unary nodes can change that count, requiring the forward/reverse ratio. The move preserves node times by keeping heights and
 /// recomputing branch lengths; if the swap would violate time ordering it is
 /// rejected.
 pub fn nni(state: &mut State, rng: &mut Rng) -> Proposal {
@@ -171,7 +178,9 @@ pub fn nni(state: &mut State, rng: &mut Rng) -> Proposal {
     state.tree.nodes[sib].parent = Some(c);
     state.tree.nodes[gc].parent = Some(p);
     state.tree.set_branch_lengths_from_heights();
-    Proposal { log_hastings: 0.0, valid: true }
+    let reverse_count = nni_candidate_count(&state.tree);
+    // The selected edge and both endpoint degrees survive the swap.
+    Proposal { log_hastings: (candidates.len() as f64).ln() - (reverse_count as f64).ln(), valid: true }
 }
 
 /// Detach a child, suppress its binary parent, and choose an eligible
@@ -267,6 +276,44 @@ pub fn accept(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn unary_nni_forward_and_reverse_match_literal_edge_counts() {
+        // 0 root, 1 unary child, 2 internal sibling, 3 child of 1,
+        // 4/5 children of 2. The two eligible edges become one after swap.
+        let mut tree = Tree::new();
+        let root = tree.add_node(None, 0.0, None);
+        let unary = tree.add_node(Some(root), 0.0, None);
+        let sibling = tree.add_node(Some(root), 0.0, None);
+        let tip = tree.add_node(Some(unary), 0.0, Some(0));
+        tree.add_node(Some(sibling), 0.0, Some(1));
+        tree.add_node(Some(sibling), 0.0, Some(2));
+        tree.nodes[root].height = 5.0;
+        tree.nodes[unary].height = 4.0;
+        tree.nodes[sibling].height = 2.0;
+        tree.set_branch_lengths_from_heights();
+        let original: Vec<_> = tree.nodes.iter().map(|n| n.parent).collect();
+        let mut seen = 0;
+        for seed in 1..=64 {
+            let mut state = State {
+                tree: tree.clone(),
+                params: Params { clock_rate: 1.0, gain: 0.1, loss: 0.1 },
+            };
+            let mut rng = Rng::seed_from_u64(seed);
+            let forward = nni(&mut state, &mut rng);
+            if !forward.valid { continue; }
+            seen += 1;
+            assert_eq!(state.tree.nodes[sibling].parent, Some(unary));
+            assert_eq!(state.tree.nodes[tip].parent, Some(root));
+            assert!((forward.log_hastings - 2.0_f64.ln()).abs() < 1e-12);
+            let reverse = nni(&mut state, &mut rng);
+            assert!(reverse.valid);
+            assert!((reverse.log_hastings + 2.0_f64.ln()).abs() < 1e-12);
+            assert_eq!(state.tree.nodes.iter().map(|n| n.parent).collect::<Vec<_>>(), original);
+        }
+        assert!(seen > 0);
+    }
 
     #[test]
     fn scale_move_hastings_is_log_factor() {
