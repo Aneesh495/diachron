@@ -247,6 +247,27 @@ impl ReversibleModel {
         if t == 0.0 {
             return Mat::identity(n).data;
         }
+        // Two-state CTMCs have an exact scalar transition. The general
+        // mixed-rate path would otherwise square hundreds of times when
+        // one stationary state is extremely rare.
+        if n==2 && t.is_finite() && t>=0.0 {
+            let a=self.generator.at(0,1);
+            let b=self.generator.at(1,0);
+            if a.is_finite() && b.is_finite() && a>=0.0 && b>=0.0 {
+                let scale=a.max(b);
+                if scale==0.0 {return Mat::identity(n).data;}
+                let u=a/scale;
+                let v=b/scale;
+                let sum=u+v;
+                // Form the rate-time product without overflowing a+b.
+                let tau=(scale*t)*sum;
+                let survive=(-tau).exp();
+                let change=-(-tau).exp_m1();
+                let p0=change*(v/sum);
+                let p1=change*(u/sum);
+                return vec![survive+p0,p1,p0,survive+p1];
+            }
+        }
         // Spectral reconstruction subtracts order-one terms off diagonal,
         // destroying very small direct and multiple-jump probabilities.
         // For thin branches use a nonnegative Poisson/uniformization sum:
