@@ -234,6 +234,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finite_binary_rate_sum_may_overflow_before_duration_scaling() {
+        let model = BinaryGainLoss::new(1e308, 1e308);
+        let pi = model.stationary();
+        let matrix = model.transition(1e-308);
+        let off = -0.5 * (-2.0_f64).exp_m1();
+        assert!((pi[0] - 0.5).abs() < 1e-15 && (pi[1] - 0.5).abs() < 1e-15,
+                "finite-rate stationary mass: {pi:?}");
+        for i in 0..2 {
+            assert!((matrix.at(i, 1-i)-off).abs() < 1e-14);
+            assert!((matrix.at(i, i)-(1.0-off)).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn binary_rare_stationary_state_preserves_nonzero_diagonal() {
+        let model = BinaryGainLoss::new(1.0, 1e-200);
+        let pi = model.stationary();
+        let matrix = model.transition(1000.0);
+        assert!(pi[0] > 0.0);
+        assert!((matrix.at(0,0) / pi[0] - 1.0).abs() < 1e-14,
+                "rare-state self-transition {}", matrix.at(0,0));
+    }
+
+    #[test]
+    fn f81_thin_branch_retains_first_order_off_diagonal_mass() {
+        let model = F81::new(vec![0.2,0.8], 1.0);
+        let t = 1e-20;
+        let matrix = model.transition(t);
+        assert!((matrix.at(0,1) / (0.8*t) - 1.0).abs() < 1e-14);
+        assert!((matrix.at(1,0) / (0.2*t) - 1.0).abs() < 1e-14);
+    }
+
+    #[test]
     fn binary_closed_form_matches_expm() {
         let m = BinaryGainLoss::new(0.3, 0.9);
         for &t in &[0.1, 0.5, 1.0, 3.0] {
