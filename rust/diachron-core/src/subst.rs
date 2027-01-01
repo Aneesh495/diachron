@@ -130,8 +130,13 @@ impl SubstModel for BinaryGainLoss {
     }
 
     fn stationary(&self) -> Vec<f64> {
-        let z = self.gain + self.loss;
-        vec![self.loss / z, self.gain / z]
+        // Normalize before summing: both rates may be finite while their
+        // original-scale sum is larger than the floating-point range.
+        let scale = self.gain.max(self.loss);
+        let g = self.gain / scale;
+        let l = self.loss / scale;
+        let z = g + l;
+        vec![l / z, g / z]
     }
 
     fn rate_matrix(&self) -> Mat {
@@ -144,14 +149,28 @@ impl SubstModel for BinaryGainLoss {
             return Mat::identity(2);
         }
         // Closed form for the 2-state chain; avoids expm and is exact.
-        let z = self.gain + self.loss;
-        let change = -(-z * t).exp_m1();
-        let pi0 = self.loss / z; // stationary absent
-        let pi1 = self.gain / z; // stationary present
-                                 // P(t) = Pi + e * (I - Pi) structure for a reversible 2-state chain.
+        let scale = self.gain.max(self.loss);
+        let g = self.gain / scale;
+        let l = self.loss / scale;
+        let z = g + l;
+        // Multiply the bounded factor into time first. If that product
+        // overflows, reverse the ordering so tiny rates can still produce a
+        // finite exponent. An infinite final exponent is the equilibrium limit.
+        let scaled_t = t * z;
+        let tau = if scaled_t.is_finite() {
+            scale * scaled_t
+        } else {
+            (scale * t) * z
+        };
+        let survival = (-tau).exp();
+        let change = -(-tau).exp_m1();
+        let pi0 = l / z;
+        let pi1 = g / z;
+        // P(t) = exp(-tau) I + (1-exp(-tau)) Pi. Form the two
+        // diagonal terms additively to preserve rare stationary mass.
         Mat::from_rows(&[
-            vec![1.0 - pi1 * change, pi1 * change],
-            vec![pi0 * change, 1.0 - pi0 * change],
+            vec![survival + pi0 * change, pi1 * change],
+            vec![pi0 * change, survival + pi1 * change],
         ])
     }
 }
@@ -209,12 +228,14 @@ impl SubstModel for F81 {
         // with beta chosen so the expected substitution rate is `rate`.
         let n = self.pi.len();
         let beta = self.rate;
-        let e = (-beta * t).exp();
+        let tau = beta * t;
+        let e = (-tau).exp();
+        let change = -(-tau).exp_m1();
         let mut p = Mat::zeros(n);
         for i in 0..n {
             for j in 0..n {
                 let kron = if i == j { 1.0 } else { 0.0 };
-                p.set(i, j, e * kron + (1.0 - e) * self.pi[j]);
+                p.set(i, j, e * kron + change * self.pi[j]);
             }
         }
         p
@@ -232,6 +253,39 @@ pub fn transition_expm(model: &dyn SubstModel, t: f64) -> Mat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_binary_rate_sum_may_overflow_before_duration_scaling() {
+        let model = BinaryGainLoss::new(1e308, 1e308);
+        let pi = model.stationary();
+        let matrix = model.transition(1e-308);
+        let off = -0.5 * (-2.0_f64).exp_m1();
+        assert!((pi[0] - 0.5).abs() < 1e-15 && (pi[1] - 0.5).abs() < 1e-15,
+                "finite-rate stationary mass: {pi:?}");
+        for i in 0..2 {
+            assert!((matrix.at(i, 1-i)-off).abs() < 1e-14);
+            assert!((matrix.at(i, i)-(1.0-off)).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn binary_rare_stationary_state_preserves_nonzero_diagonal() {
+        let model = BinaryGainLoss::new(1.0, 1e-200);
+        let pi = model.stationary();
+        let matrix = model.transition(1000.0);
+        assert!(pi[0] > 0.0);
+        assert!((matrix.at(0,0) / pi[0] - 1.0).abs() < 1e-14,
+                "rare-state self-transition {}", matrix.at(0,0));
+    }
+
+    #[test]
+    fn f81_thin_branch_retains_first_order_off_diagonal_mass() {
+        let model = F81::new(vec![0.2,0.8], 1.0);
+        let t = 1e-20;
+        let matrix = model.transition(t);
+        assert!((matrix.at(0,1) / (0.8*t) - 1.0).abs() < 1e-14);
+        assert!((matrix.at(1,0) / (0.2*t) - 1.0).abs() < 1e-14);
+    }
 
     #[test]
     fn binary_closed_form_matches_expm() {

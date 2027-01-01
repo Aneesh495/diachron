@@ -650,6 +650,18 @@ mod tests {
     }
 
     #[test]
+    fn mixed_tip_likelihood_uses_finite_scaled_gain_loss_transition() {
+        let tree = two_tip(1e-308);
+        let states = [Some(0usize), Some(1usize)];
+        let model = BinaryGainLoss::new(1e308,1e308);
+        let off = -0.5 * (-2.0_f64).exp_m1();
+        // Independent two-state symmetric root sum: stay * change.
+        let expected = ((1.0-off)*off).ln();
+        let actual = log_likelihood(&tree,&model,&TipStates{states:&states},&[0.5,0.5]);
+        assert!((actual-expected).abs() < 1e-12, "scaled mixed-tip log likelihood {actual} vs {expected}");
+    }
+
+    #[test]
     fn two_tip_matches_hand_computation() {
         // With both tips present (state 1), the likelihood is
         // sum_r pi_r P_r1(t) P_r1(t).
