@@ -255,7 +255,26 @@ impl ReversibleModel {
         // a conservative tail for tau <= 0.01. All terms are nonnegative.
         let lambda=(0..n).map(|i| -self.generator.at(i,i)).fold(0.0_f64,f64::max);
         let tau=lambda*t;
-        if lambda.is_finite() && lambda>0.0 && tau.is_finite() && (0.0..=0.01).contains(&tau) {
+        // When a connected generator mixes fast and very slow edges,
+        // the small spectral modes can be below the precision of its fast
+        // modes. Evaluate the same positive series at a bounded short time
+        // and square. Preserve each row's diagonal by complement so a
+        // one-ulp mass error is not amplified by hundreds of squarings.
+        let min_edge=(0..n).flat_map(|i| (0..n).map(move |j| (i,j)))
+            .filter(|(i,j)| i!=j)
+            .map(|(i,j)| self.generator.at(i,j))
+            .filter(|&r| r>0.0)
+            .fold(f64::INFINITY,f64::min);
+        let mixed=min_edge/lambda < 1e-10;
+        if lambda.is_finite() && lambda>0.0 && t.is_finite() && t>=0.0 &&
+            ((0.0..=0.01).contains(&tau) || mixed) {
+            let mut step=t;
+            let mut squarings=0;
+            while lambda*step>0.01 {
+                step*=0.5;
+                squarings+=1;
+            }
+            let tau=lambda*step;
             let mut jump=Mat::identity(n);
             for i in 0..n {
                 for j in 0..n {
@@ -264,8 +283,8 @@ impl ReversibleModel {
                 }
             }
             let mut power=Mat::identity(n);
-            let mut weight=(-tau).exp();
             let mut result=power.clone();
+            let mut weight=(-tau).exp();
             result.scale(weight);
             for k in 1..=(n+16) {
                 weight *= tau/(k as f64);
@@ -273,6 +292,33 @@ impl ReversibleModel {
                 power=power.matmul(&jump);
                 for (sum, value) in result.data.iter_mut().zip(&power.data) {
                     *sum += weight*value;
+                }
+            }
+            if squarings>0 {
+                // Off-diagonal entries carry rare-event probabilities, so
+                // never obtain them by subtracting nearly equal numbers.
+                let restore_diagonal=|matrix: &mut Mat| {
+                    for i in 0..n {
+                        let outgoing:f64=(0..n).filter(|&j| j!=i)
+                            .map(|j| matrix.at(i,j)).sum();
+                        if outgoing>1.0 {
+                            // Roundoff can put a row's off-diagonal mass just
+                            // above one. Normalize that row, retaining its ratios.
+                            for j in 0..n {
+                                if j!=i {
+                                    matrix.set(i,j,matrix.at(i,j)/outgoing);
+                                }
+                            }
+                            matrix.set(i,i,0.0);
+                        } else {
+                            matrix.set(i,i,1.0-outgoing);
+                        }
+                    }
+                };
+                restore_diagonal(&mut result);
+                for _ in 0..squarings {
+                    result=result.matmul(&result);
+                    restore_diagonal(&mut result);
                 }
             }
             return result.data;
@@ -360,6 +406,10 @@ mod tests {
                 let t=scaled_time/r;
                 let p=model.transition(t);
                 let expected=-0.5*(-4.0*scaled_time).exp_m1();
+                let half=Mat { n:4, data:model.transition(t/2.0) };
+                let twice=half.matmul(&half);
+                for (x,y) in p.iter().zip(&twice.data) {assert!((x-y).abs()<1e-10, "semigroup {epsilon:e}: {x} vs {y}");}
+                for i in 0..4 {for j in 0..4 {assert!((p[4*i+j]-p[4*j+i]).abs()<1e-10);}}
                 let actual=p[2]+p[3];
                 println!("bridge {epsilon:e}, rt={scaled_time}: {actual:.16e}, expected {expected:.16e}");
                 if (actual-expected).abs()>1e-10 || !actual.is_finite() {
