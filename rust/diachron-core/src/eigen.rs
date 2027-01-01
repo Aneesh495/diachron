@@ -296,6 +296,29 @@ mod tests {
     }
 
     #[test]
+    fn reversible_exchangeability_common_scale_is_irrelevant() {
+        let pi=vec![0.2,0.3,0.5];
+        let exch=[0.,1.,2.,1.,0.,3.,2.,3.,0.];
+        let ordinary=ReversibleModel::new(pi.clone(), &exch);
+        for scale in [f64::from_bits(1), f64::from_bits(32), 1e-300, 1e300] {
+            let scaled=exch.map(|x| x*scale);
+            let model=ReversibleModel::new(pi.clone(), &scaled);
+            let observed=model.generator.at(0,1);
+            let expected=0.3/1.42;
+            println!("scale={scale:e}: Q01={observed:e} expected={expected:e}");
+            assert!((observed/expected-1.).abs()<1e-12);
+            for t in [1e-20, 0.5, 4.] {
+                let reference=ordinary.transition(t);
+                let actual=model.transition(t);
+                for (a,b) in actual.iter().zip(reference) {
+                    assert!(a.is_finite() && (*a-b).abs() <= 1e-11*b.abs().max(1e-20),
+                            "scale={scale:e} t={t} observed={a:e} expected={b:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reversible_rows_sum_to_one() {
         let pi = vec![0.25, 0.25, 0.25, 0.25];
         let exch = vec![
