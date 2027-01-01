@@ -268,6 +268,44 @@ pub fn accept(
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn unary_nni_forward_and_reverse_match_literal_edge_counts() {
+        // 0 root, 1 unary child, 2 internal sibling, 3 child of 1,
+        // 4/5 children of 2. The two eligible edges become one after swap.
+        let mut tree = Tree::new();
+        let root = tree.add_node(None, 0.0, None);
+        let unary = tree.add_node(Some(root), 0.0, None);
+        let sibling = tree.add_node(Some(root), 0.0, None);
+        let tip = tree.add_node(Some(unary), 0.0, Some(0));
+        tree.add_node(Some(sibling), 0.0, Some(1));
+        tree.add_node(Some(sibling), 0.0, Some(2));
+        tree.nodes[root].height = 5.0;
+        tree.nodes[unary].height = 4.0;
+        tree.nodes[sibling].height = 2.0;
+        tree.set_branch_lengths_from_heights();
+        let original: Vec<_> = tree.nodes.iter().map(|n| n.parent).collect();
+        let mut seen = 0;
+        for seed in 1..=64 {
+            let mut state = State {
+                tree: tree.clone(),
+                params: Params { clock_rate: 1.0, gain: 0.1, loss: 0.1 },
+            };
+            let mut rng = Rng::seed_from_u64(seed);
+            let forward = nni(&mut state, &mut rng);
+            if !forward.valid { continue; }
+            seen += 1;
+            assert_eq!(state.tree.nodes[sibling].parent, Some(unary));
+            assert_eq!(state.tree.nodes[tip].parent, Some(root));
+            assert!((forward.log_hastings - 2.0_f64.ln()).abs() < 1e-12);
+            let reverse = nni(&mut state, &mut rng);
+            assert!(reverse.valid);
+            assert!((reverse.log_hastings + 2.0_f64.ln()).abs() < 1e-12);
+            assert_eq!(state.tree.nodes.iter().map(|n| n.parent).collect::<Vec<_>>(), original);
+        }
+        assert!(seen > 0);
+    }
+
     #[test]
     fn scale_move_hastings_is_log_factor() {
         let mut r = Rng::seed_from_u64(1);

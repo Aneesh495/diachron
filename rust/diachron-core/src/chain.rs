@@ -469,6 +469,49 @@ mod tests {
         assert_eq!(mismatches, 0, "native root slide differs from literal proposal-density oracle");
     }
 
+
+    #[test]
+    fn native_nni_reverse_uses_literal_probability_half() {
+        let mut tree = Tree::new();
+        let root = tree.add_node(None, 0.0, None);
+        let unary = tree.add_node(Some(root), 0.0, None);
+        let tip = tree.add_node(Some(root), 0.0, Some(0));
+        let sibling = tree.add_node(Some(unary), 0.0, None);
+        tree.add_node(Some(sibling), 0.0, Some(1));
+        tree.add_node(Some(sibling), 0.0, Some(2));
+        tree.nodes[root].height = 5.0;
+        tree.nodes[unary].height = 4.0;
+        tree.nodes[sibling].height = 2.0;
+        tree.set_branch_lengths_from_heights();
+        let mut mismatches = 0;
+        let mut accepts = 0;
+        let mut rejects = 0;
+        for seed in 1..=64 {
+            let mut chain = NativeChain::new(
+                tree.clone(), 5e-4, 1e-3, seed,
+                Target { columns: vec![], pop_size: 4.0 },
+            );
+            let prior = chain.log_post;
+            assert!(prior.is_finite());
+            let mut oracle = chain.rng.clone();
+            // All three forward choices are forced. After reversal, there
+            // are two eligible internal edges; the fixed-height target is
+            // unchanged, so Metropolis acceptance is exactly 1/2.
+            for _ in 0..3 { assert_eq!(oracle.next_below(1), 0); }
+            let expected = oracle.next_f64() < 0.5;
+            if expected { accepts += 1; } else { rejects += 1; }
+            let actual = chain.nni();
+            let expected_parent = if expected { unary } else { root };
+            if actual != expected || chain.tree.nodes[tip].parent != Some(expected_parent)
+                || chain.rng.snapshot() != oracle.snapshot()
+                || (chain.log_post - prior).abs() > 1e-12 {
+                mismatches += 1;
+            }
+        }
+        assert!(accepts > 0 && rejects > 0);
+        assert_eq!(mismatches, 0, "native NNI differs from literal reverse density");
+    }
+
     #[test]
     fn native_chain_reproducible() {
         let build = || {
