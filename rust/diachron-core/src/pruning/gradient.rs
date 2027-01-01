@@ -53,8 +53,15 @@ impl BinaryWorkspace {
         change: &[Pair],
         gradient: &mut [f64],
     ) -> f64 {
-        let value = plan.score_binary(column, &prior, &mut self.inside);
+        // The reverse pass needs the scaled inside workspace, which a
+        // log-only fallback cannot supply. Reject that exceptional gradient
+        // rather than treating lost linear mass as a valid derivative.
+        let (value, lost_mass) = plan.score_binary_scaled(column, &prior, &mut self.inside);
         gradient.fill(0.0);
+        if lost_mass && plan.score_log(column,&prior).is_finite() {
+            gradient.fill(f64::NAN);
+            return f64::NAN;
+        }
         if !value.is_finite() {
             return value;
         }
@@ -323,4 +330,27 @@ pub fn binary_mixture_branch_gradient(
         return Err("nonfinite binary likelihood or branch score");
     }
     Ok((score, gradient))
+}
+
+#[cfg(test)]
+mod rare_gradient_tests {
+    use super::*;
+
+    #[test]
+    fn rare_log_fallback_never_publishes_a_linear_reverse_gradient() {
+        let mut tree=Tree::new();
+        let root=tree.add_node(None,0.0,None);
+        tree.add_node(Some(root),1e-200,Some(0));
+        tree.add_node(Some(root),1e-200,Some(1));
+        tree.root=root;
+        let model=BinaryGainLoss::new(0.5,0.5);
+        let plan=PruningPlan::new(&tree,&model,1.0);
+        let mut workspace=BinaryWorkspace::new(tree.nodes.len());
+        let mut gradient=vec![0.0;tree.nodes.len()];
+        let column=[Some(1),Some(1)];
+        let prior=[1.0,0.0];
+        assert!(plan.score_log(&column,&prior).is_finite());
+        let value=workspace.score(&plan,&column,prior,&vec![[0.5,0.5];tree.nodes.len()],&mut gradient);
+        assert!(value.is_nan() && gradient.iter().all(|x|x.is_nan()));
+    }
 }
