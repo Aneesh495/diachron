@@ -388,6 +388,72 @@ mod tests {
 
 
     #[test]
+    fn nonuniform_lumpable_bridge_preserves_both_directions() {
+        let mut worst_mass=0.0_f64;
+        let mut worst_balance=0.0_f64;
+        for pi in [vec![0.1,0.2,0.3,0.4],vec![1e-12,0.3-1e-12,0.4,0.3],
+                   vec![1e-80,1e-80,0.4,0.6],vec![0.1,0.2,1e-80,0.7]] {
+            for epsilon in [1e-12,1e-20,1e-100] {
+                let model=ReversibleModel::new(pi.clone(), &[
+                    0.,1.,epsilon,epsilon, 1.,0.,epsilon,epsilon,
+                    epsilon,epsilon,0.,1., epsilon,epsilon,1.,0.]);
+                let c=model.generator.at(0,2)/pi[2];
+                let pa=pi[0]+pi[1]; let pb=pi[2]+pi[3];
+                for ct in [0.1_f64,0.5,2.0,30.0] {
+                    let t=ct/c;
+                    let p=model.transition(t);
+                    let change=-(-ct).exp_m1();
+                    for i in 0..4 {
+                        let actual=if i<2 {p[4*i+2]+p[4*i+3]} else {p[4*i]+p[4*i+1]};
+                        let expected=if i<2 {pb*change} else {pa*change};
+                        let err=(actual/expected-1.0).abs();
+                        worst_mass=worst_mass.max(err);
+                        assert!(err<1e-9, "lumpability pi={pi:?}, bridge={epsilon:e}, ct={ct}");
+                        for j in 0..4 {
+                            let a=pi[i]*p[4*i+j]; let b=pi[j]*p[4*j+i];
+                            if a>0.0 && b>0.0 {
+                                let err=(a/b-1.0).abs();
+                                worst_balance=worst_balance.max(err);
+                                assert!(err<1e-9, "detailed balance error {err:e}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("lumpability maximum relative error {worst_mass:e}, balance {worst_balance:e}");
+    }
+
+    #[test]
+    #[ignore = "matched timing experiment; run explicitly without capture"]
+    fn two_state_transition_timing() {
+        use std::{hint::black_box,time::Instant};
+        const N:usize=256;
+        for rare in [0.2_f64,1e-150,1e-300] {
+            let pi=vec![rare,1.0-rare];
+            let model=ReversibleModel::new(pi.clone(), &[0.,1.,1.,0.]);
+            let rate=-model.generator.at(0,0)-model.generator.at(1,1);
+            let times=[0.2/rate,2.0/rate,30.0/rate,1e20];
+            for &t in &times {
+                let p=model.transition(t);
+                let e=(-rate*t).exp(); let c=-(-rate*t).exp_m1();
+                for i in 0..2 {for j in 0..2 {
+                    let expected=pi[j]*c+if i==j {e} else {0.0};
+                    assert!((p[2*i+j]/expected-1.0).abs()<1e-9);
+                }}
+            }
+            let mut samples=Vec::new();
+            for _ in 0..5 {
+                let start=Instant::now();
+                for i in 0..N { black_box(model.transition(black_box(times[i%4]))); }
+                samples.push(start.elapsed().as_nanos()/N as u128);
+            }
+            samples.sort();
+            println!("two-state timing rare={rare:e} n={N} median={} ns/call range={}..{}",samples[2],samples[0],samples[4]);
+        }
+    }
+
+    #[test]
     fn connected_slow_bridge_preserves_analytic_cross_mass() {
         let mut bad=Vec::new();
         for epsilon in [1e-12,1e-16,1e-20,1e-100] {
