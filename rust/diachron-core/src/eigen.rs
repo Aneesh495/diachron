@@ -349,6 +349,29 @@ mod tests {
 
 
     #[test]
+    fn connected_slow_bridge_preserves_analytic_cross_mass() {
+        let mut bad=Vec::new();
+        for epsilon in [1e-12,1e-16,1e-20,1e-100] {
+            let model=ReversibleModel::new(vec![0.25;4], &[
+                0.,1.,epsilon,epsilon, 1.,0.,epsilon,epsilon,
+                epsilon,epsilon,0.,1., epsilon,epsilon,1.,0.]);
+            let r=model.generator.at(0,2);
+            for scaled_time in [0.1,0.5,2.0] {
+                let t=scaled_time/r;
+                let p=model.transition(t);
+                let expected=-0.5*(-4.0*scaled_time).exp_m1();
+                let actual=p[2]+p[3];
+                println!("bridge {epsilon:e}, rt={scaled_time}: {actual:.16e}, expected {expected:.16e}");
+                if (actual-expected).abs()>1e-10 || !actual.is_finite() {
+                    bad.push((epsilon,scaled_time,actual,expected));
+                }
+                for row in p.chunks(4) {assert!((row.iter().sum::<f64>()-1.).abs()<1e-10);}
+            }
+        }
+        assert!(bad.is_empty(),"mixed slow and fast mode errors: {bad:?}");
+    }
+
+    #[test]
     fn jacobi_is_invariant_to_representable_common_matrix_scale() {
         for scale in [1e-250_f64, 1e-120, 1.0, 1e120, 1e250] {
             let (mut vals, vectors)=jacobi_symmetric(&[2.0*scale,scale,scale,2.0*scale],2);
