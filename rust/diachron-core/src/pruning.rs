@@ -70,6 +70,57 @@ impl<'a> PruningPlan<'a> {
         }
     }
 
+    /// Log-space fallback for a scaled likelihood that loses all mass
+    /// in a root-supported state or whose final dot product is subnormal.
+    /// Exact zero transition probability remains negative infinity.
+    fn score_log(&self, states: &[Option<usize>], prior: &[f64]) -> f64 {
+        let n=self.n_states;
+        let mut logs=vec![f64::NEG_INFINITY; self.tree.nodes.len()*n];
+        fn add_log(a:f64,b:f64)->f64 {
+            if a.is_nan() || b.is_nan() { return f64::NAN; }
+            if a==f64::NEG_INFINITY { return b; }
+            if b==f64::NEG_INFINITY { return a; }
+            let hi=a.max(b);
+            hi+(a.min(b)-hi).exp().ln_1p()
+        }
+        for &node in &self.order {
+            let base=node*n;
+            if let Some(taxon)=self.tree.nodes[node].taxon {
+                match states[taxon] {
+                    Some(s) if s<n => logs[base+s]=0.0,
+                    Some(_) => return f64::NEG_INFINITY,
+                    None => logs[base..base+n].fill(0.0),
+                }
+                continue;
+            }
+            logs[base..base+n].fill(0.0);
+            for &child in &self.tree.nodes[node].children {
+                let p=&self.transitions[child];
+                let cbase=child*n;
+                for i in 0..n {
+                    let mut mass=f64::NEG_INFINITY;
+                    for j in 0..n {
+                        let entry=p.at(i,j);
+                        if entry<0.0 || !entry.is_finite() { return f64::NAN; }
+                        if entry>0.0 {
+                            mass=add_log(mass,entry.ln()+logs[cbase+j]);
+                        }
+                    }
+                    logs[base+i]+=mass;
+                }
+            }
+        }
+        let base=self.tree.root*n;
+        let mut result=f64::NEG_INFINITY;
+        for i in 0..n {
+            if prior[i]<0.0 || !prior[i].is_finite() { return f64::NAN; }
+            if prior[i]>0.0 {
+                result=add_log(result,prior[i].ln()+logs[base+i]);
+            }
+        }
+        result
+    }
+
     pub(crate) fn score(&self, states: &[Option<usize>], root_prior: &[f64]) -> f64 {
         let tree = self.tree;
         let n_states = self.n_states;
@@ -120,7 +171,7 @@ impl<'a> PruningPlan<'a> {
                     let block = &mut cond[base..base + n_states];
                     let maxv = block.iter().copied().fold(0.0, f64::max);
                     if maxv <= 0.0 {
-                        return f64::NEG_INFINITY;
+                        return self.score_log(states, root_prior);
                     }
                     for value in block {
                         *value /= maxv;
@@ -137,19 +188,19 @@ impl<'a> PruningPlan<'a> {
         for k in 0..n_states {
             site += root_prior[k] * cond[rbase + k];
         }
-        if site <= 0.0 {
-            return f64::NEG_INFINITY;
+        if site < f64::MIN_POSITIVE {
+            return self.score_log(states, root_prior);
         }
         site.ln() + logscale[tree.root]
     }
 
     /// Binary workspaces are reused across columns and contact components.
-    fn score_binary(
+    fn score_binary_scaled(
         &self,
         states: &[Option<usize>],
         prior: &[f64],
         partials: &mut [[f64; 2]],
-    ) -> f64 {
+    ) -> (f64, bool) {
         let mut log_scale = 0.0;
         for &node in &self.order {
             if let Some(taxon) = self.tree.nodes[node].taxon {
@@ -157,7 +208,7 @@ impl<'a> PruningPlan<'a> {
                     Some(0) => [1.0, 0.0],
                     Some(1) => [0.0, 1.0],
                     None => [1.0, 1.0],
-                    _ => return f64::NEG_INFINITY,
+                    _ => return (f64::NEG_INFINITY,false),
                 };
                 continue;
             }
@@ -170,7 +221,7 @@ impl<'a> PruningPlan<'a> {
                 pair[1] *= transition.at(1, 0) * absent + transition.at(1, 1) * present;
                 let scale = pair[0].max(pair[1]);
                 if scale <= 0.0 {
-                    return f64::NEG_INFINITY;
+                    return (f64::NEG_INFINITY,true);
                 }
                 pair = [pair[0] / scale, pair[1] / scale];
                 log_scale += scale.ln();
@@ -181,8 +232,17 @@ impl<'a> PruningPlan<'a> {
         // Every child subtree is used once, so all rescaling factors can be
         // accumulated globally rather than carried in a per-node buffer.
         let [absent, present] = partials[self.tree.root];
-        (prior[0] * absent + prior[1] * present).ln() + log_scale
+        let site=prior[0] * absent + prior[1] * present;
+        (site.ln() + log_scale, site < f64::MIN_POSITIVE)
     }
+
+    fn score_binary(
+        &self, states:&[Option<usize>], prior:&[f64], partials:&mut [[f64;2]]
+    )->f64 {
+        let (score, lost_mass)=self.score_binary_scaled(states,prior,partials);
+        if lost_mass { self.score_log(states,prior) } else { score }
+    }
+
 }
 
 /// Log-likelihood of a block of characters that share the same tree and model,
