@@ -136,25 +136,76 @@ impl ReversibleModel {
 
     pub(crate) fn from_normalized_generator(pi: Vec<f64>, generator: Mat) -> Self {
         let n=pi.len();
-        let q=&generator.data;
-        // Symmetrize: S = Pi^{1/2} Q Pi^{-1/2}.
+        // Connected components of the representable generator each have
+        // exactly one stationary null mode. Construct that direction from
+        // the supplied frequencies, not from a rounded Jacobi eigenvalue.
         let sqrt_pi: Vec<f64> = pi.iter().map(|&p| p.sqrt()).collect();
-        let mut s = vec![0.0; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                s[i * n + j] = sqrt_pi[i] * q[i * n + j] / sqrt_pi[j];
+        let mut seen = vec![false; n];
+        let mut eigvals = vec![0.0; n];
+        let mut vmat = vec![0.0; n*n];
+        let mut col = 0;
+        for seed in 0..n {
+            if seen[seed] {continue;}
+            let mut component = vec![seed];
+            seen[seed] = true;
+            let mut cursor=0;
+            while cursor<component.len() {
+                let i=component[cursor];
+                for j in 0..n {
+                    if !seen[j] && (generator.at(i,j)>0.0 || generator.at(j,i)>0.0) {
+                        component.push(j);
+                        seen[j]=true;
+                    }
+                }
+                cursor+=1;
+            }
+            // Pivot at the most populated state: the Householder normal
+            // uses 1 + sqrt(pi_pivot / mass), avoiding cancellation.
+            let pivot=(0..component.len()).max_by(|&a,&b|
+                pi[component[a]].total_cmp(&pi[component[b]])).unwrap();
+            component.swap(0,pivot);
+            let m=component.len();
+            let mass:f64=component.iter().map(|&i|pi[i]).sum();
+            let stationary:Vec<f64>=component.iter().map(|&i|sqrt_pi[i]/mass.sqrt()).collect();
+            for (i,&global) in component.iter().enumerate() {
+                vmat[global*n+col]=stationary[i];
+            }
+            // The stationary eigenvalue is mathematically zero.
+            col+=1;
+            if m==1 {continue;}
+            let k=m-1;
+            let mut h=stationary.clone();
+            h[0]+=1.0;
+            let norm: f64=h.iter().map(|x|x*x).sum();
+            let mut basis=vec![0.0; m*k];
+            for i in 0..m {for a in 0..k {
+                let j=a+1;
+                basis[i*k+a]=if i==j {1.0} else {0.0};
+                basis[i*k+a]-=2.0*h[i]*h[j]/norm;
+            }}
+            // Project the reversible Dirichlet form into the orthogonal
+            // complement. Pairwise squares make this negative semidefinite
+            // without subtracting a rounded, large stationary eigenvalue.
+            let mut reduced=vec![0.0; k*k];
+            for i in 0..m {for j in (i+1)..m {
+                let forward=generator.at(component[i],component[j]).sqrt();
+                let reverse=generator.at(component[j],component[i]).sqrt();
+                let edge:Vec<f64>=(0..k).map(|a|
+                    forward*basis[i*k+a]-reverse*basis[j*k+a]).collect();
+                for a in 0..k {for b in 0..k {
+                    reduced[a*k+b]-=edge[a]*edge[b];
+                }}
+            }}
+            let (values,vectors)=jacobi_symmetric(&reduced,k);
+            for a in 0..k {
+                eigvals[col]=values[a];
+                for (i,&global) in component.iter().enumerate() {
+                    vmat[global*n+col]=(0..k).map(|b|basis[i*k+b]*vectors[b*k+a]).sum();
+                }
+                col+=1;
             }
         }
-        // Symmetrize numerically (S should already be symmetric).
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let avg = 0.5 * (s[i * n + j] + s[j * n + i]);
-                s[i * n + j] = avg;
-                s[j * n + i] = avg;
-            }
-        }
-
-        let (eigvals, vmat) = jacobi_symmetric(&s, n);
+        debug_assert_eq!(col,n);
         // U = Pi^{-1/2} V, U_inv = V^T Pi^{1/2}.
         let mut u = vec![0.0; n * n];
         let mut u_inv = vec![0.0; n * n];
@@ -234,6 +285,52 @@ impl ReversibleModel {
 mod tests {
     use super::*;
     use crate::linalg::{expm, Mat};
+
+
+    #[test]
+    fn long_reversible_branches_keep_stationary_probability_mass() {
+        for rare in [0.2_f64, 0.01, 1e-8, 1e-12, 1e-20, 1e-80, 1e-150] {
+            let pi = vec![rare, 1.0-rare];
+            let model = ReversibleModel::new(pi.clone(), &[0.,1.,1.,0.]);
+            let rate = -model.generator.at(0,0)-model.generator.at(1,1);
+            for t in [0.2/rate, 2.0/rate, 30.0/rate, 1e20] {
+                let observed=model.transition(t);
+                let survive=(-rate*t).exp();
+                let change=-(-rate*t).exp_m1();
+                for i in 0..2 {for j in 0..2 {
+                    let expected=change*pi[j]+if i==j {survive} else {0.0};
+                    let got=observed[i*2+j];
+                    println!("rare={rare:e} t={t:e} [{i},{j}] got={got:e} expected={expected:e}");
+                    assert!(got.is_finite() && (got/expected-1.0).abs()<1e-9,
+                            "analytic reversible two-state mismatch rare={rare:e} t={t:e}: {got:e} vs {expected:e}");
+                }}
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_reversible_components_keep_separate_stationary_mass() {
+        let pi=vec![0.1,0.2,0.7];
+        let model=ReversibleModel::new(pi, &[0.,1.,0.,1.,0.,0.,0.,0.,0.]);
+        let p=model.transition(1e20);
+        let expected=[1./3.,2./3.,0.,1./3.,2./3.,0.,0.,0.,1.];
+        for (got,want) in p.iter().zip(expected) {
+            assert!((got-want).abs()<1e-12, "component stationary result {p:?}");
+        }
+    }
+
+    #[test]
+    fn slow_connected_mode_is_not_mistaken_for_stationary_mode() {
+        let epsilon=1e-9;
+        let model=ReversibleModel::new(vec![0.25;4], &[
+            0.,1.,epsilon,epsilon, 1.,0.,epsilon,epsilon,
+            epsilon,epsilon,0.,1., epsilon,epsilon,1.,0.]);
+        let t=1e6;
+        let rate=4.0*model.generator.at(0,2);
+        let expected=-0.5*(-rate*t).exp_m1();
+        let p=model.transition(t);
+        assert!((p[2]+p[3]-expected).abs()<1e-8, "slow intercomponent mode lost: {p:?}");
+    }
 
     #[test]
     fn jacobi_diagonalizes_known_matrix() {
