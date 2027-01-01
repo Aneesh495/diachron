@@ -699,6 +699,42 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn rare_ascertainment_normalizer_preserves_conditional_mass() {
+        let duration = 1e-200_f64;
+        let mut tree = Tree::new();
+        let root = tree.add_node(None, 0.0, None);
+        for i in 0..3 { tree.add_node(Some(root), duration, Some(i)); }
+        tree.root = root;
+        let binary = BinaryGainLoss::new(0.5,0.5);
+        let prior = [1.0,0.0];
+        let columns = vec![vec![Some(1),Some(1),Some(0)],
+                           vec![Some(1),Some(0),Some(1)],
+                           vec![Some(0),Some(1),Some(1)]];
+        let scores = binary_mixture_scores(&tree,&binary,&columns,&prior,&[0.5,1.0,2.0],2,&[]);
+        eprintln!("rare retention scores {scores:?}; expected {}", -(3.0_f64).ln());
+        for score in scores { assert!((score+3.0_f64.ln()).abs()<1e-10); }
+        // Distinct rare gain probabilities; a contact copying tip 0 into
+        // tip 1 can retain a single rare gain. Enumerate the three retained
+        // patterns analytically in log space, with exact zero contact mass
+        // for the two conflicting patterns.
+        let contact = [(0,1,1e-200)];
+        let p = -0.5 * (-duration).exp_m1();
+        let log_base = 2.0*p.ln() + (1.0-p).ln();
+        let log_copy = p.ln() + (1.0-p).ln() + contact[0].2.ln();
+        let denom = log_base + (3.0+(log_copy-log_base).exp()).ln();
+        let expected_first = log_base+(1.0+(log_copy-log_base).exp()).ln()-denom;
+        let got = binary_mixture_scores(&tree,&binary,&columns,&prior,&[1.0],2,&contact);
+        eprintln!("rare contact retention {got:?}; expected [{expected_first}, {}, {}]",log_base-denom,log_base-denom);
+        assert!((got[0]-expected_first).abs()<1e-10);
+        assert!((got[1]-(log_base-denom)).abs()<1e-10);
+        assert!((got[2]-(log_base-denom)).abs()<1e-10);
+        for node in &mut tree.nodes { node.branch_len=0.0; }
+        assert_eq!(binary_mixture_scores(&tree,&binary,&columns,&prior,&[1.0],2,&[]),
+                   vec![f64::NEG_INFINITY;3]);
+    }
+
     /// Build a two-tip tree: root -> {tipA, tipB}, each branch length t.
     fn two_tip(t: f64) -> Tree {
         let mut tree = Tree::new();
