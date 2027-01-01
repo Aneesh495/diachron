@@ -240,6 +240,26 @@ mod tests {
     }
 
     #[test]
+    fn thin_reversible_branches_preserve_direct_and_two_hop_mass() {
+        let two = ReversibleModel::new(vec![0.5, 0.5], &[0., 1., 1., 0.]);
+        let chain = ReversibleModel::new(vec![1.0/3.0; 3],
+            &[0.,1.,0., 1.,0.,1., 0.,1.,0.]);
+        for t in [1e-12_f64, 1e-20, 1e-100] {
+            let direct = two.transition(t)[1];
+            let expected = -0.5 * (-2.0*t).exp_m1();
+            let two_hop = chain.transition(t)[2];
+            let leading = 0.5 * 0.75 * 0.75 * t * t;
+            println!("thin t={t:e}: direct={direct:e} expected={expected:e}; twohop={two_hop:e} leading={leading:e}");
+            assert!((direct/expected-1.0).abs()<1e-12);
+            // The omitted terms in the independent Taylor leading term
+            // are O(t) relative at these times.
+            assert!((two_hop/leading-1.0).abs()<1e-10);
+        }
+        let z=chain.transition(0.0);
+        assert_eq!(z, Mat::identity(3).data);
+    }
+
+    #[test]
     fn reversible_rows_sum_to_one() {
         let pi = vec![0.25, 0.25, 0.25, 0.25];
         let exch = vec![
