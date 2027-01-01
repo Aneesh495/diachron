@@ -258,7 +258,7 @@ impl ReversibleModel {
         // When a connected generator mixes fast and very slow edges,
         // the small spectral modes can be below the precision of its fast
         // modes. Evaluate the same positive series at a bounded short time
-        // and square. Preserve each row's diagonal by complement so a
+        // and square. Normalize each full row multiplicatively so a
         // one-ulp mass error is not amplified by hundreds of squarings.
         let min_edge=(0..n).flat_map(|i| (0..n).map(move |j| (i,j)))
             .filter(|(i,j)| i!=j)
@@ -295,30 +295,23 @@ impl ReversibleModel {
                 }
             }
             if squarings>0 {
-                // Off-diagonal entries carry rare-event probabilities, so
-                // never obtain them by subtracting nearly equal numbers.
-                let restore_diagonal=|matrix: &mut Mat| {
+                // Preserve relative accuracy of both rare diagonal and
+                // off-diagonal entries. Subtracting an off-diagonal sum
+                // from one would destroy a rare state's stationary mass.
+                let normalize_rows=|matrix: &mut Mat| {
                     for i in 0..n {
-                        let outgoing:f64=(0..n).filter(|&j| j!=i)
-                            .map(|j| matrix.at(i,j)).sum();
-                        if outgoing>1.0 {
-                            // Roundoff can put a row's off-diagonal mass just
-                            // above one. Normalize that row, retaining its ratios.
+                        let sum:f64=(0..n).map(|j| matrix.at(i,j)).sum();
+                        if sum>0.0 && sum.is_finite() {
                             for j in 0..n {
-                                if j!=i {
-                                    matrix.set(i,j,matrix.at(i,j)/outgoing);
-                                }
+                                matrix.set(i,j,matrix.at(i,j)/sum);
                             }
-                            matrix.set(i,i,0.0);
-                        } else {
-                            matrix.set(i,i,1.0-outgoing);
                         }
                     }
                 };
-                restore_diagonal(&mut result);
+                normalize_rows(&mut result);
                 for _ in 0..squarings {
                     result=result.matmul(&result);
-                    restore_diagonal(&mut result);
+                    normalize_rows(&mut result);
                 }
             }
             return result.data;
