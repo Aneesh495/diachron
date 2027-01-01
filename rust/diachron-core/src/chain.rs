@@ -399,6 +399,60 @@ mod tests {
     }
 
     #[test]
+    fn native_root_slide_respects_reverse_window_and_hastings_ratio() {
+        // With no observed characters and two contemporaneous tips, the
+        // root-age target is proportional to exp(-height / pop_size).
+        // Enumerate deterministic RNG witnesses using literal forward and
+        // reverse uniform densities, independently of the production move.
+        let mut mismatches = 0;
+        let mut reverse_impossible = 0;
+        let mut reversible_up = 0;
+        let mut reversible_down = 0;
+        for height in [2.0_f64, 10.0, 100.0] {
+            for frac in [0.1_f64, 0.9] {
+                for seed in 1..=64 {
+                    let mut tree = Tree::new();
+                    let root = tree.add_node(None, 0.0, None);
+                    tree.nodes[root].height = height;
+                    tree.add_node(Some(root), height, Some(0));
+                    tree.add_node(Some(root), height, Some(1));
+                    tree.root = root;
+                    tree.set_branch_lengths_from_heights();
+                    let pop = 4.0;
+                    let mut chain = NativeChain::new(
+                        tree, 5e-4, 1e-3, seed,
+                        Target { columns: vec![], pop_size: pop },
+                    );
+                    chain.time_window_frac = frac;
+                    let mut oracle_rng = chain.rng.clone();
+                    assert_eq!(oracle_rng.next_below(1), 0);
+                    let width = frac * height.max(1.0);
+                    let next = height + (oracle_rng.next_f64() - 0.5) * 2.0 * width;
+                    let reverse_width = frac * next.max(1.0);
+                    let reversible = next > 1e-9 && (next-height).abs() <= reverse_width;
+                    let expected = if reversible {
+                        if next > height { reversible_up += 1; }
+                        else { reversible_down += 1; }
+                        let log_alpha = -(next-height)/pop + width.ln() - reverse_width.ln();
+                        log_alpha >= 0.0 || oracle_rng.next_f64().max(1e-300).ln() < log_alpha
+                    } else {
+                        reverse_impossible += 1;
+                        false
+                    };
+                    let actual = chain.slide_internal_node();
+                    let expected_height = if expected { next } else { height };
+                    if actual != expected || (chain.tree.nodes[root].height - expected_height).abs() > 1e-10 ||
+                        chain.rng.snapshot() != oracle_rng.snapshot() {
+                        mismatches += 1;
+                    }
+                }
+            }
+        }
+        assert!(reverse_impossible > 0 && reversible_up > 0 && reversible_down > 0);
+        assert_eq!(mismatches, 0, "native root slide differs from literal proposal-density oracle");
+    }
+
+    #[test]
     fn native_chain_reproducible() {
         let build = || {
             let n = 5;
