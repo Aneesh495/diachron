@@ -255,7 +255,26 @@ impl ReversibleModel {
         // a conservative tail for tau <= 0.01. All terms are nonnegative.
         let lambda=(0..n).map(|i| -self.generator.at(i,i)).fold(0.0_f64,f64::max);
         let tau=lambda*t;
-        if lambda.is_finite() && lambda>0.0 && tau.is_finite() && (0.0..=0.01).contains(&tau) {
+        // When a connected generator mixes fast and very slow edges,
+        // the small spectral modes can be below the precision of its fast
+        // modes. Evaluate the same positive series at a bounded short time
+        // and square. Normalize each full row multiplicatively so a
+        // one-ulp mass error is not amplified by hundreds of squarings.
+        let min_edge=(0..n).flat_map(|i| (0..n).map(move |j| (i,j)))
+            .filter(|(i,j)| i!=j)
+            .map(|(i,j)| self.generator.at(i,j))
+            .filter(|&r| r>0.0)
+            .fold(f64::INFINITY,f64::min);
+        let mixed=min_edge/lambda < 1e-10;
+        if lambda.is_finite() && lambda>0.0 && t.is_finite() && t>=0.0 &&
+            ((0.0..=0.01).contains(&tau) || mixed) {
+            let mut step=t;
+            let mut squarings=0;
+            while lambda*step>0.01 {
+                step*=0.5;
+                squarings+=1;
+            }
+            let tau=lambda*step;
             let mut jump=Mat::identity(n);
             for i in 0..n {
                 for j in 0..n {
@@ -264,8 +283,8 @@ impl ReversibleModel {
                 }
             }
             let mut power=Mat::identity(n);
-            let mut weight=(-tau).exp();
             let mut result=power.clone();
+            let mut weight=(-tau).exp();
             result.scale(weight);
             for k in 1..=(n+16) {
                 weight *= tau/(k as f64);
@@ -273,6 +292,26 @@ impl ReversibleModel {
                 power=power.matmul(&jump);
                 for (sum, value) in result.data.iter_mut().zip(&power.data) {
                     *sum += weight*value;
+                }
+            }
+            if squarings>0 {
+                // Preserve relative accuracy of both rare diagonal and
+                // off-diagonal entries. Subtracting an off-diagonal sum
+                // from one would destroy a rare state's stationary mass.
+                let normalize_rows=|matrix: &mut Mat| {
+                    for i in 0..n {
+                        let sum:f64=(0..n).map(|j| matrix.at(i,j)).sum();
+                        if sum>0.0 && sum.is_finite() {
+                            for j in 0..n {
+                                matrix.set(i,j,matrix.at(i,j)/sum);
+                            }
+                        }
+                    }
+                };
+                normalize_rows(&mut result);
+                for _ in 0..squarings {
+                    result=result.matmul(&result);
+                    normalize_rows(&mut result);
                 }
             }
             return result.data;
@@ -347,6 +386,33 @@ mod tests {
         assert!((p[2]+p[3]-expected).abs()<1e-8, "slow intercomponent mode lost: {p:?}");
     }
 
+
+    #[test]
+    fn connected_slow_bridge_preserves_analytic_cross_mass() {
+        let mut bad=Vec::new();
+        for epsilon in [1e-12,1e-16,1e-20,1e-100] {
+            let model=ReversibleModel::new(vec![0.25;4], &[
+                0.,1.,epsilon,epsilon, 1.,0.,epsilon,epsilon,
+                epsilon,epsilon,0.,1., epsilon,epsilon,1.,0.]);
+            let r=model.generator.at(0,2);
+            for scaled_time in [0.1,0.5,2.0] {
+                let t=scaled_time/r;
+                let p=model.transition(t);
+                let expected=-0.5*(-4.0*scaled_time).exp_m1();
+                let half=Mat { n:4, data:model.transition(t/2.0) };
+                let twice=half.matmul(&half);
+                for (x,y) in p.iter().zip(&twice.data) {assert!((x-y).abs()<1e-10, "semigroup {epsilon:e}: {x} vs {y}");}
+                for i in 0..4 {for j in 0..4 {assert!((p[4*i+j]-p[4*j+i]).abs()<1e-10);}}
+                let actual=p[2]+p[3];
+                println!("bridge {epsilon:e}, rt={scaled_time}: {actual:.16e}, expected {expected:.16e}");
+                if (actual-expected).abs()>1e-10 || !actual.is_finite() {
+                    bad.push((epsilon,scaled_time,actual,expected));
+                }
+                for row in p.chunks(4) {assert!((row.iter().sum::<f64>()-1.).abs()<1e-10);}
+            }
+        }
+        assert!(bad.is_empty(),"mixed slow and fast mode errors: {bad:?}");
+    }
 
     #[test]
     fn jacobi_is_invariant_to_representable_common_matrix_scale() {
