@@ -533,4 +533,43 @@ mod tests {
             assert!((da.gain - db.gain).abs() < 1e-15);
         }
     }
+
+    #[test]
+    fn labelled_coalescent_prior_is_independent_of_arena_order() {
+        // Three tips: two sampled at 0, the third sampled at 2, tied
+        // with the first merger. The last merger takes place at 5.
+        // Hazard is one pair / N for both waiting intervals; each
+        // specified pair contributes 1/N, not choose(k,2)/N.
+        let pop = 4.0_f64;
+        let expected = -5.0 / pop - 2.0 * pop.ln();
+        let mut failures = Vec::new();
+        for order in [[0,1,2,3,4], [4,3,2,1,0], [3,0,4,2,1], [2,4,1,3,0]] {
+            let parent = [Some(3), Some(3), Some(4), Some(4), None];
+            let height = [0.0,0.0,2.0,2.0,5.0];
+            let mut inverse = [0; 5];
+            for (i, old) in order.iter().enumerate() { inverse[*old] = i; }
+            let mut tree = Tree::new();
+            for old in order {
+                tree.nodes.push(crate::tree::Node {
+                    parent: parent[old].map(|p| inverse[p]),
+                    children: vec![],
+                    branch_len: 0.0,
+                    taxon: if old < 3 { Some(old) } else { None },
+                    height: height[old],
+                });
+            }
+            for i in 0..5 {
+                if let Some(p) = tree.nodes[i].parent { tree.nodes[p].children.push(i); }
+            }
+            tree.root = inverse[4];
+            tree.set_branch_lengths_from_heights();
+            let chain = NativeChain::new(tree, 0.001, 0.001, 7,
+                Target { columns: vec![], pop_size: pop });
+            let actual = chain.coalescent_log_prior();
+            if (actual-expected).abs() > 1e-12 {
+                failures.push((order,actual,expected));
+            }
+        }
+        assert!(failures.is_empty(), "labelled tree prior mismatches: {:?}", failures);
+    }
 }
