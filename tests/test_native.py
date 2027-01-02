@@ -107,3 +107,26 @@ def test_binary_binding_still_rejects_invalid_individual_rates():
     for rates in ([0.0, 1.0], [-1.0, 1.0], [float("inf"), 1.0], [1.0, float("nan")]):
         with pytest.raises(ValueError, match="positive, finite rates"):
             _core.char_log_likelihood(*tree, "binary", rates, [1, -1], [1.0, 0.0])
+
+
+def test_native_chain_labelled_prior_matches_serial_sampling_oracle():
+    import math
+
+    # The first proposal changes a scalar rate, leaving all tree times fixed.
+    # Compare two specific arena permutations through the real Python binding.
+    seed = next(s for s in range(1, 100) if _core.PyRng(s).below(5) in (0, 1))
+    parent = [3, 3, 4, 4, -1]
+    heights = [0.0, 0.0, 2.0, 2.0, 5.0]
+    taxa = [0, 1, 2, -1, -1]
+    for order in ([0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [3, 0, 4, 2, 1]):
+        inverse = {old: new for new, old in enumerate(order)}
+        draws = _core.run_native_chain(
+            [inverse[parent[i]] if parent[i] >= 0 else -1 for i in order],
+            [heights[i] for i in order], [taxa[i] for i in order], inverse[4],
+            0.001, 0.001, [], 4.0, seed, 0, 1, 1,
+        )
+        assert len(draws) == 1
+        _, actual, root_age, gain, loss = draws[0]
+        assert root_age == 5.0
+        expected = -5.0 / 4.0 - 2 * math.log(4.0) + 2 * math.log(1000.0) - 1000.0 * (gain + loss)
+        assert abs(actual - expected) < 1e-12

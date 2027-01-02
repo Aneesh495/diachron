@@ -31,3 +31,27 @@ fits converge and their changes remain within the declared comparison scope.
 Small differences between unconverged fits are insufficient evidence of
 robustness. Large differences are a reason to investigate the prior, data
 transformation and mixing separately.
+
+
+### Labelled topology density in the native sampler
+
+For k extant lineages at age t, every unordered pair has constant hazard 1/N.
+The probability of no coalescence in a waiting interval dt therefore contributes
+\(-{k \choose 2}dt/N\) to the log density. The density of the particular pair
+identified by the labelled tree contributes \(-\log N\) at its merger, not
+\(\log({k \choose 2}/N)\). Multiplying by the number of pairs at each event
+would instead marginalize the identities and introduce a topology/time-dependent
+factor into the native posterior. The Python labelled-tree prior already uses
+the individual pair term. A tip sampled at the same age as a merger enters
+before evaluating the merger hazard; arbitrary arena index order is immaterial.
+
+The Rust sampler's binary-tree density now uses these same factors, validates
+the lineage count and rejects unsupported multifurcating mergers; internal
+unary vertices in native move fixtures are pass-throughs, not pair events.
+The native regression enumerates four node orderings of a three-tip serially
+sampled tree (two tips at 0, third at age 2, mergers at 2 and 5). At N=4, the
+literal density is -5/4 - 2 log(4), irrespective of storage order. The Python
+binding additionally checks the complete first-step posterior (with a scalar
+rate proposal, no observed columns and explicit exponential rate priors).
+This verifies a bounded density contract, not convergence or calibrated
+historical date accuracy.

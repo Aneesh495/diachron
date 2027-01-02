@@ -99,40 +99,46 @@ impl NativeChain {
     }
 
     fn coalescent_log_prior(&self) -> f64 {
-        // Constant-size coalescent on internal node times.
-        let n = self.tree.nodes.len();
-        let mut is_parent = vec![false; n];
+        // Condition on tip sampling times and the labelled tree topology.
+        // Pair choice is part of the state: each specified pair has hazard 1/N;
+        // only the survival term uses the total pair hazard choose(k,2)/N.
+        let pop = self.target.pop_size;
+        if !pop.is_finite() || pop <= 0.0 {
+            return f64::NEG_INFINITY;
+        }
+        let mut events = Vec::with_capacity(self.tree.nodes.len());
         for node in &self.tree.nodes {
-            if let Some(p) = node.parent {
-                is_parent[p] = true;
+            if !node.height.is_finite() || node.height < 0.0 {
+                return f64::NEG_INFINITY;
+            }
+            match node.children.len() {
+                0 => events.push((node.height, false)),
+                1 => (), // a unary internal vertex is not a pair merger
+                2 => events.push((node.height, true)),
+                _ => return f64::NEG_INFINITY,
             }
         }
-        let mut events: Vec<(f64, bool)> = (0..n)
-            .map(|i| (self.tree.nodes[i].height, is_parent[i]))
-            .collect();
-        events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        // At an equal age all samples enter before any pair merges.
+        events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
         let mut lp = 0.0;
         let mut lineages: i64 = 0;
         let mut prev_t = 0.0;
         for (t, is_coal) in events {
             let dt = t - prev_t;
             if lineages >= 2 && dt > 0.0 {
-                let rate = (lineages * (lineages - 1)) as f64 / (2.0 * self.target.pop_size);
-                lp += -rate * dt;
+                let pairs = (lineages * (lineages - 1)) as f64 * 0.5;
+                lp -= pairs * (dt / pop);
             }
             if is_coal {
-                if lineages >= 2 {
-                    let rate =
-                        (lineages * (lineages - 1)) as f64 / (2.0 * self.target.pop_size);
-                    lp += rate.ln();
-                }
+                if lineages < 2 { return f64::NEG_INFINITY; }
+                lp -= pop.ln();
                 lineages -= 1;
             } else {
                 lineages += 1;
             }
             prev_t = t;
         }
-        lp
+        if lineages == 1 { lp } else { f64::NEG_INFINITY }
     }
 
     fn accept(&mut self, log_post_new: f64, log_hastings: f64) -> bool {
@@ -532,5 +538,44 @@ mod tests {
             assert!((da.log_post - db.log_post).abs() < 1e-12);
             assert!((da.gain - db.gain).abs() < 1e-15);
         }
+    }
+
+    #[test]
+    fn labelled_coalescent_prior_is_independent_of_arena_order() {
+        // Three tips: two sampled at 0, the third sampled at 2, tied
+        // with the first merger. The last merger takes place at 5.
+        // Hazard is one pair / N for both waiting intervals; each
+        // specified pair contributes 1/N, not choose(k,2)/N.
+        let pop = 4.0_f64;
+        let expected = -5.0 / pop - 2.0 * pop.ln();
+        let mut failures = Vec::new();
+        for order in [[0,1,2,3,4], [4,3,2,1,0], [3,0,4,2,1], [2,4,1,3,0]] {
+            let parent = [Some(3), Some(3), Some(4), Some(4), None];
+            let height = [0.0,0.0,2.0,2.0,5.0];
+            let mut inverse = [0; 5];
+            for (i, old) in order.iter().enumerate() { inverse[*old] = i; }
+            let mut tree = Tree::new();
+            for old in order {
+                tree.nodes.push(crate::tree::Node {
+                    parent: parent[old].map(|p| inverse[p]),
+                    children: vec![],
+                    branch_len: 0.0,
+                    taxon: if old < 3 { Some(old) } else { None },
+                    height: height[old],
+                });
+            }
+            for i in 0..5 {
+                if let Some(p) = tree.nodes[i].parent { tree.nodes[p].children.push(i); }
+            }
+            tree.root = inverse[4];
+            tree.set_branch_lengths_from_heights();
+            let chain = NativeChain::new(tree, 0.001, 0.001, 7,
+                Target { columns: vec![], pop_size: pop });
+            let actual = chain.coalescent_log_prior();
+            if (actual-expected).abs() > 1e-12 {
+                failures.push((order,actual,expected));
+            }
+        }
+        assert!(failures.is_empty(), "labelled tree prior mismatches: {:?}", failures);
     }
 }
