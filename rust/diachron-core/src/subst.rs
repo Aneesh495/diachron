@@ -66,7 +66,13 @@ impl Gtr {
         }
         let mut q=unit.clone();
         q.scale(rate);
-        if q.data.iter().any(|x|!x.is_finite()) {return None;}
+        if q.data.iter().zip(&unit.data).any(|(&physical,&normalized)|
+            !physical.is_finite() || (normalized>0.0 && physical==0.0)) {
+            // A positive normalized edge that rounds to zero in Q changes
+            // the public graph's support. The transition eigensystem would
+            // still propagate that edge, so this rate is not representable.
+            return None;
+        }
         Some(Self {
             model: ReversibleModel::from_normalized_generator(pi,unit),
             generator:q,
