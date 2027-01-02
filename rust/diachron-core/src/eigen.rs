@@ -670,4 +670,29 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn rare_component_mean_rate_remains_representable_after_normalization() {
+        let mut failures=Vec::new();
+        for rare in [1e-160_f64,1e-200,1e-250] {
+            // One isolated common state and an equally populated rare pair.
+            // The unnormalized mean 2*rare^2 may be subnormal or unrepresentable,
+            // but each normalized rate 1/(2*rare) is finite.
+            let pi=vec![1.0,rare,rare];
+            let exch=vec![0.0,0.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0];
+            let q=normalized_generator(&pi,&exch);
+            let expected=0.5/rare;
+            let mean=-rare*q.at(1,1)-rare*q.at(2,2);
+            let p=ReversibleModel::new(pi,&exch).transition(rare);
+            let expected_cross=(1.0-(-1.0_f64).exp())/2.0;
+            if (q.at(1,2)/expected-1.0).abs()>1e-12 ||
+               (mean-1.0).abs()>1e-12 ||
+               (p[5]-expected_cross).abs()>1e-12 ||
+               (p[7]-expected_cross).abs()>1e-12 ||
+               p[0]!=1.0 || p[1]!=0.0 || p[2]!=0.0 {
+                failures.push((rare,q.at(1,2),expected,mean,p[5],expected_cross));
+            }
+        }
+        assert!(failures.is_empty(),"rare component unit-rate/transition controls: {failures:?}");
+    }
 }
