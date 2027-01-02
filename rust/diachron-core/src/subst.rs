@@ -66,7 +66,13 @@ impl Gtr {
         }
         let mut q=unit.clone();
         q.scale(rate);
-        if q.data.iter().any(|x|!x.is_finite()) {return None;}
+        if q.data.iter().zip(&unit.data).any(|(&physical,&normalized)|
+            !physical.is_finite() || (normalized>0.0 && physical==0.0)) {
+            // A positive normalized edge that rounds to zero in Q changes
+            // the public graph's support. The transition eigensystem would
+            // still propagate that edge, so this rate is not representable.
+            return None;
+        }
         Some(Self {
             model: ReversibleModel::from_normalized_generator(pi,unit),
             generator:q,
@@ -433,4 +439,44 @@ mod tests {
         }
         assert!(failures.is_empty(),"physical rate-time underflow: {failures:?}");
     }
+
+    #[test]
+    fn gtr_rejects_physical_generators_that_erase_positive_edges() {
+        let tiny = f64::from_bits(1);
+        let mut accepted = Vec::new();
+        for (pi, exchange) in [
+            (vec![1.0/3.0; 3], vec![0.,1.,1.,1.,0.,1.,1.,1.,0.]),
+            (vec![0.1,0.2,0.7], vec![0.,1.,1.,1.,0.,1.,1.,1.,0.]),
+            (vec![0.1,0.2,0.3,0.4], vec![0.,1.,1.,1.,1.,0.,1.,1.,1.,1.,0.,1.,1.,1.,1.,0.]),
+        ] {
+            let unit = normalized_generator(&pi, &exchange);
+            let n=pi.len();
+            let vanished: Vec<_>=(0..n).flat_map(|i| (0..n).map(move |j| (i,j)))
+                .filter(|&(i,j)| i!=j && unit.at(i,j)>0.0 && unit.at(i,j)*tiny==0.0)
+                .collect();
+            assert!(!vanished.is_empty(),"fixture must lose a physical edge");
+            if let Some(model)=Gtr::new(pi, &exchange, tiny) {
+                let q=model.rate_matrix();
+                let transition=model.transition(f64::MAX);
+                for (i,j) in vanished {
+                    assert_eq!(q.at(i,j),0.0);
+                    accepted.push((n,i,j,transition.at(i,j)));
+                }
+            }
+        }
+        // Structural zeros remain legal; positive physical subnormal rates
+        // are also legal when they do not erase an edge.
+        let pi=vec![0.2,0.3,0.5];
+        let sparse=[0.,1.,0.,1.,0.,1.,0.,1.,0.];
+        for rate in [f64::from_bits(32), 1e-300, 2.5] {
+            let model=Gtr::new(pi.clone(), &sparse,rate).expect("representable sparse generator");
+            let q=model.rate_matrix();
+            assert_eq!(q.at(0,2),0.0);
+            assert_eq!(q.at(2,0),0.0);
+            assert!(q.at(0,1)>0.0 && q.at(1,0)>0.0 && q.at(1,2)>0.0 && q.at(2,1)>0.0);
+        }
+        println!("accepted lost positive physical edges: {accepted:?}");
+        assert!(accepted.is_empty(),"accepted generator changed positive-edge support");
+    }
+
 }

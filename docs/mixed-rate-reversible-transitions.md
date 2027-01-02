@@ -26,3 +26,7 @@ The independent two-state oracle computes the change mass with expm1
 from the public physical generator; tests cover both zero and partially
 quantized subnormal dimensionless time, conserved rows and representable
 reverse probabilities. The ordinary normal dimensionless path is unchanged.
+
+## Representability of the physical generator
+
+The GTR constructor exposes both the normalized reversible model and the physical generator \(Q=r Q_*\). Its two transition paths must describe the same positive off-diagonal support. For example, with three equally likely states and equal exchangeabilities, every off-diagonal unit rate is 0.5. At the smallest positive binary64 rate, multiplying by 0.5 rounds these six entries to zero, while the normalized transition at a sufficiently long finite time still has positive off-diagonal probability. A public zero-rate edge cannot represent that model. The constructor therefore rejects a physical scaling that erases a positive normalized entry (or produces a nonfinite value). Genuine zero exchangeabilities remain allowed; positive subnormal physical entries are accepted when their support is retained. This is a representability guard, not a claim of exact relative accuracy for all subnormal rates or an empirical phylogenetic limitation.
