@@ -99,40 +99,46 @@ impl NativeChain {
     }
 
     fn coalescent_log_prior(&self) -> f64 {
-        // Constant-size coalescent on internal node times.
-        let n = self.tree.nodes.len();
-        let mut is_parent = vec![false; n];
+        // Condition on tip sampling times and the labelled tree topology.
+        // Pair choice is part of the state: each specified pair has hazard 1/N;
+        // only the survival term uses the total pair hazard choose(k,2)/N.
+        let pop = self.target.pop_size;
+        if !pop.is_finite() || pop <= 0.0 {
+            return f64::NEG_INFINITY;
+        }
+        let mut events = Vec::with_capacity(self.tree.nodes.len());
         for node in &self.tree.nodes {
-            if let Some(p) = node.parent {
-                is_parent[p] = true;
+            if !node.height.is_finite() || node.height < 0.0 {
+                return f64::NEG_INFINITY;
+            }
+            match node.children.len() {
+                0 => events.push((node.height, false)),
+                1 => (), // a unary internal vertex is not a pair merger
+                2 => events.push((node.height, true)),
+                _ => return f64::NEG_INFINITY,
             }
         }
-        let mut events: Vec<(f64, bool)> = (0..n)
-            .map(|i| (self.tree.nodes[i].height, is_parent[i]))
-            .collect();
-        events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        // At an equal age all samples enter before any pair merges.
+        events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
         let mut lp = 0.0;
         let mut lineages: i64 = 0;
         let mut prev_t = 0.0;
         for (t, is_coal) in events {
             let dt = t - prev_t;
             if lineages >= 2 && dt > 0.0 {
-                let rate = (lineages * (lineages - 1)) as f64 / (2.0 * self.target.pop_size);
-                lp += -rate * dt;
+                let pairs = (lineages * (lineages - 1)) as f64 * 0.5;
+                lp -= pairs * (dt / pop);
             }
             if is_coal {
-                if lineages >= 2 {
-                    let rate =
-                        (lineages * (lineages - 1)) as f64 / (2.0 * self.target.pop_size);
-                    lp += rate.ln();
-                }
+                if lineages < 2 { return f64::NEG_INFINITY; }
+                lp -= pop.ln();
                 lineages -= 1;
             } else {
                 lineages += 1;
             }
             prev_t = t;
         }
-        lp
+        if lineages == 1 { lp } else { f64::NEG_INFINITY }
     }
 
     fn accept(&mut self, log_post_new: f64, log_hastings: f64) -> bool {
