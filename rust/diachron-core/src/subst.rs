@@ -89,7 +89,12 @@ impl SubstModel for Gtr {
         if duration == 0.0 {
             return Mat::identity(n);
         }
-        let data = self.model.transition(duration * self.rate);
+        let scaled=duration*self.rate;
+        let data=if duration.is_finite() && duration>0.0 && scaled.is_infinite() {
+            self.model.transition_physical(duration,&self.generator,self.rate)
+        } else {
+            self.model.transition(scaled)
+        };
         let rows = data
             .chunks_exact(n)
             .map(<[f64]>::to_vec)
