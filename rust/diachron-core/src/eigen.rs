@@ -118,8 +118,21 @@ pub(crate) fn normalized_generator(pi: &[f64], exch: &[f64]) -> Mat {
         q.set(i,i,-outgoing);
     }
     let mean:f64=(0..n).map(|i| -pi[i]*q.at(i,i)).sum();
-    if mean>0.0 {
+    if mean>=f64::MIN_POSITIVE {
         for x in &mut q.data {*x/=mean;}
+    } else {
+        // Rare connected components can have a subnormal (or rounded
+        // zero) mean even though their normalized rates are finite.
+        // Remove the largest outgoing scale from both sides before
+        // multiplying by stationary probabilities. These rates were
+        // already bounded by the common exchangeability scale.
+        let outgoing_scale=(0..n).map(|i| -q.at(i,i)).fold(0.0_f64,f64::max);
+        if outgoing_scale>0.0 {
+            let relative_mean:f64=(0..n).map(|i|pi[i]*(-q.at(i,i)/outgoing_scale)).sum();
+            if relative_mean>0.0 {
+                for x in &mut q.data {*x=(*x/outgoing_scale)/relative_mean;}
+            }
+        }
     }
     q
 }
@@ -669,5 +682,30 @@ mod tests {
                 assert!((lhs - rhs).abs() < 1e-9, "detailed balance i={i} j={j}");
             }
         }
+    }
+
+    #[test]
+    fn rare_component_mean_rate_remains_representable_after_normalization() {
+        let mut failures=Vec::new();
+        for rare in [1e-160_f64,1e-200,1e-250] {
+            // One isolated common state and an equally populated rare pair.
+            // The unnormalized mean 2*rare^2 may be subnormal or unrepresentable,
+            // but each normalized rate 1/(2*rare) is finite.
+            let pi=vec![1.0,rare,rare];
+            let exch=vec![0.0,0.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0];
+            let q=normalized_generator(&pi,&exch);
+            let expected=0.5/rare;
+            let mean=-rare*q.at(1,1)-rare*q.at(2,2);
+            let p=ReversibleModel::new(pi,&exch).transition(rare);
+            let expected_cross=(1.0-(-1.0_f64).exp())/2.0;
+            if (q.at(1,2)/expected-1.0).abs()>1e-12 ||
+               (mean-1.0).abs()>1e-12 ||
+               (p[5]-expected_cross).abs()>1e-12 ||
+               (p[7]-expected_cross).abs()>1e-12 ||
+               p[0]!=1.0 || p[1]!=0.0 || p[2]!=0.0 {
+                failures.push((rare,q.at(1,2),expected,mean,p[5],expected_cross));
+            }
+        }
+        assert!(failures.is_empty(),"rare component unit-rate/transition controls: {failures:?}");
     }
 }
