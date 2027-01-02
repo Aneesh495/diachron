@@ -227,9 +227,18 @@ pub fn binary_mixture_branch_gradient(
                 .nodes
                 .iter()
                 .map(|node| {
-                    let exposure = node.branch_len * rate;
-                    let retain = (-(model.gain + model.loss) * exposure).exp();
-                    [retain * model.gain * rate, retain * model.loss * rate]
+                    let tau = model.scaled_tau(node.branch_len, rate);
+                    let retain = (-tau).exp();
+                    let slope = |base: f64| {
+                        if tau.is_infinite() { return 0.0; }
+                        if retain < f64::MIN_POSITIVE {
+                            // A vanishing survival can still produce a finite
+                            // derivative after multiplying a large rate.
+                            return (base.ln() + rate.ln() - tau).exp();
+                        }
+                        crate::subst::product_three(retain, base, rate)
+                    };
+                    [slope(model.gain), slope(model.loss)]
                 })
                 .collect();
             (PruningPlan::new(tree, model, rate), change)

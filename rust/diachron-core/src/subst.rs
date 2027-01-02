@@ -27,6 +27,10 @@ pub trait SubstModel {
     fn stationary(&self) -> Vec<f64>;
     /// P(t): row i, column j is P(end = j | start = i) over branch length t.
     fn transition(&self, t: f64) -> Mat;
+    /// Transition under a multiplicative site-rate category.
+    fn transition_scaled(&self, t: f64, rate: f64) -> Mat {
+        self.transition(t * rate)
+    }
     /// The instantaneous rate matrix Q (rows sum to zero).
     fn rate_matrix(&self) -> Mat;
 }
@@ -129,6 +133,27 @@ impl BinaryGainLoss {
         assert!(gain > 0.0 && loss > 0.0, "rates must be positive");
         BinaryGainLoss { gain, loss }
     }
+
+    pub(crate) fn scaled_tau(&self, t: f64, rate: f64) -> f64 {
+        if t == 0.0 { return 0.0; }
+        let scale = self.gain.max(self.loss);
+        let z = self.gain / scale + self.loss / scale;
+        let exposure = t * rate;
+        if exposure.is_finite() && exposure >= f64::MIN_POSITIVE {
+            let scaled = exposure * z;
+            return if scaled.is_finite() { scale * scaled } else { (scale * exposure) * z };
+        }
+        // Pair the smallest and largest factors first: if a final normal
+        // product is representable, their product cannot overflow or round
+        // to zero solely because one factor is large and another tiny.
+        product_three(scale, t, rate) * z
+    }
+}
+
+pub(crate) fn product_three(a: f64, b: f64, c: f64) -> f64 {
+    let mut factors = [a, b, c];
+    factors.sort_by(f64::total_cmp);
+    (factors[0] * factors[2]) * factors[1]
 }
 
 impl SubstModel for BinaryGainLoss {
@@ -151,24 +176,19 @@ impl SubstModel for BinaryGainLoss {
     }
 
     fn transition(&self, t: f64) -> Mat {
-        assert!(t >= 0.0, "branch length must be nonnegative");
+        self.transition_scaled(t, 1.0)
+    }
+
+    fn transition_scaled(&self, t: f64, rate: f64) -> Mat {
+        assert!(t >= 0.0 && rate > 0.0, "branch length and category must be valid");
         if t == 0.0 {
             return Mat::identity(2);
         }
-        // Closed form for the 2-state chain; avoids expm and is exact.
         let scale = self.gain.max(self.loss);
         let g = self.gain / scale;
         let l = self.loss / scale;
         let z = g + l;
-        // Multiply the bounded factor into time first. If that product
-        // overflows, reverse the ordering so tiny rates can still produce a
-        // finite exponent. An infinite final exponent is the equilibrium limit.
-        let scaled_t = t * z;
-        let tau = if scaled_t.is_finite() {
-            scale * scaled_t
-        } else {
-            (scale * t) * z
-        };
+        let tau = self.scaled_tau(t, rate);
         let survival = (-tau).exp();
         let change = -(-tau).exp_m1();
         let pi0 = l / z;
@@ -232,7 +252,8 @@ impl SubstModel for F81 {
             return Mat::identity(self.pi.len());
         }
         // F81 has a closed form: P_ij(t) = e^{-beta t} delta_ij + (1 - e^{-beta t}) pi_j
-        // with beta chosen so the expected substitution rate is `rate`.
+        // beta is the relaxation rate; the stationary mean event rate is
+        // beta * (1 - sum_i pi_i^2).
         let n = self.pi.len();
         let beta = self.rate;
         let tau = beta * t;
