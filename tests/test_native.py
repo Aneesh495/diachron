@@ -130,3 +130,55 @@ def test_native_chain_labelled_prior_matches_serial_sampling_oracle():
         assert root_age == 5.0
         expected = -5.0 / 4.0 - 2 * math.log(4.0) + 2 * math.log(1000.0) - 1000.0 * (gain + loss)
         assert abs(actual - expected) < 1e-12
+
+
+def test_native_chain_rejects_invalid_scientific_states_before_sampling():
+    import math
+
+    parent, height, taxon, cols = _tiny_tree_inputs()
+    baseline = [parent, height, taxon, 6, 5e-4, 1e-3, cols, 3000.0, 42, 0, 1, 1]
+    cases = {
+        "root out of bounds": {3: 7},
+        "not the root": {3: 2},
+        "disconnected component": {0: [4, 4, 5, 5, 6, -1, -1]},
+        "duplicate tip": {2: [0, 0, 2, 3, -1, -1, -1]},
+        "nonfinite age": {1: [0.0, 0.0, 0.0, 0.0, float("nan"), 600.0, 1000.0]},
+        "negative duration": {1: [0.0, 0.0, 0.0, 0.0, 1200.0, 600.0, 1000.0]},
+        "unsupported unary": {0: [4, 5, 5, 5, 6, 6, -1]},
+        "invalid state": {6: [[1, 2, 0, 0]]},
+        "missing column width": {6: [[1, 0]]},
+        "zero rate": {4: 0.0},
+        "nonfinite rate": {5: float("inf")},
+        "zero population": {7: 0.0},
+        "zero thinning": {11: 0},
+        "iteration overflow": {9: (1 << 64) - 1, 10: 1},
+    }
+    errors = []
+    for label, changes in cases.items():
+        args = baseline.copy()
+        for index, value in changes.items():
+            args[index] = value
+        try:
+            draws = _core.run_native_chain(*args)
+        except ValueError:
+            continue
+        except BaseException as exc:
+            if type(exc).__name__ != "PanicException":
+                raise
+            errors.append((label, "native panic"))
+        else:
+            errors.append((label, f"returned {len(draws)} draws"))
+    # An impossible observed character on zero-duration branches has no
+    # finite starting target. A scalar-only first proposal cannot change that.
+    scalar_seed = next(s for s in range(1, 100) if _core.PyRng(s).below(5) in (0, 1))
+    impossible = ([-1, 0, 0], [0.0, 0.0, 0.0], [-1, 0, 1],
+                  0, 0.001, 0.001, [[0, 1]], 4.0, scalar_seed, 0, 1, 1)
+    try:
+        draws = _core.run_native_chain(*impossible)
+    except ValueError:
+        pass
+    else:
+        errors.append(("nonfinite initial posterior", repr(draws)))
+    assert not errors, errors
+    valid = _core.run_native_chain(*baseline)
+    assert len(valid) == 1 and all(math.isfinite(v) for v in valid[0])
