@@ -64,7 +64,7 @@ impl<'a> PruningPlan<'a> {
             transitions: tree
                 .nodes
                 .iter()
-                .map(|node| model.transition(node.branch_len * rate))
+                .map(|node| model.transition_scaled(node.branch_len, rate))
                 .collect(),
             n_states: model.n_states(),
         }

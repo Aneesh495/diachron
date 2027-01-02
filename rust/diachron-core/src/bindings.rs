@@ -270,7 +270,6 @@ fn validate_binary_mixture(
         || minimum > 2 || rates.is_empty() || rates.len() > 32
         || rates.iter().any(|rate| !rate.is_finite() || *rate <= 0.0)
         || !gain.is_finite() || gain <= 0.0 || !loss.is_finite() || loss <= 0.0
-        || !(gain + loss).is_finite()
     {
         return Err(PyValueError::new_err("invalid binary mixture rates or character states"));
     }

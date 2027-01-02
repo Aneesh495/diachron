@@ -216,7 +216,7 @@ def test_mixture_exposure_preserves_finite_transition_products(duration, gain, l
 
 
 def test_mixture_branch_gradient_at_compensating_exposure_matches_normalized_clock():
-    # Every edge has exposure 0.3 even though t * category overflows.
+    # Every edge has a finite exponent of 0.6 even though t * category overflows.
     extreme = ([-1, 0, 0, 0], [0., 1e308, 1e308, 1e308],
                [1e308, 0., 0., 0.], [-1, 0, 1, 2], 0)
     normal = ([-1, 0, 0, 0], [0., 1., 1., 1.], [1., 0., 0., 0.],
@@ -230,3 +230,14 @@ def test_mixture_branch_gradient_at_compensating_exposure_matches_normalized_clo
     )
     assert actual == pytest.approx(expected, abs=1e-11)
     assert [v * 1e308 for v in scaled] == pytest.approx(derivative, abs=1e-11)
+
+
+def test_compensated_clock_conditional_draws_match_normalized_clock():
+    extreme = ([-1, 0, 0, 0], [0., 1e308, 1e308, 1e308],
+               [1e308, 0., 0., 0.], [-1, 0, 1, 2], 0)
+    normal = ([-1, 0, 0, 0], [0., 1., 1., 1.], [1., 0., 0., 0.],
+              [-1, 0, 1, 2], 0)
+    masks = [[True, True, True]] * 128
+    actual = _core.binary_conditioned_draws(*extreme, 1e-309, 2e-309, masks, [2.], 1, 402)
+    expected = _core.binary_conditioned_draws(*normal, 0.2, 0.4, masks, [1.], 1, 402)
+    assert actual == expected
