@@ -178,3 +178,55 @@ def test_tree_with_disconnected_cycle_rejected_before_pruning():
             [-1, 0, 3, 2], [0.0, 1.0, 1.0, 1.0], [1.0, 0.0, 1.0, 0.0],
             [-1, 0, -1, -1], 0, 0.4, 0.8, [[1]], [1.0], 0,
         )
+
+
+@pytest.mark.parametrize("duration,gain,loss,rate", [
+    (1e308, 1e-309, 2e-309, 2.0),
+    (1e-308, 1e308, 1e308, 0.5),
+    (1e-300, 1e300, 5e299, 1e-30),
+])
+def test_mixture_exposure_preserves_finite_transition_products(duration, gain, loss, rate):
+    from itertools import product
+
+    tree = ([-1, 0, 0, 0], [0., duration, duration, duration],
+            [duration, 0., 0., 0.], [-1, 0, 1, 2], 0)
+    scale = max(gain, loss)
+    z = gain / scale + loss / scale
+    prior = [loss / scale / z, gain / scale / z]
+    # Multiply the compensating physical rate and duration before the
+    # discrete category multiplier. All test exponents are representable.
+    tau = (scale * duration) * rate * z
+    survival, change = math.exp(-tau), -math.expm1(-tau)
+    patterns = list(product((0, 1), repeat=3))
+    masses = [
+        sum(prior[a] * math.prod((survival if a == s else 0.) + prior[s] * change
+                                for s in pattern) for a in (0, 1))
+        for pattern in patterns
+    ]
+    actual = _core.binary_character_scores(
+        *tree, gain, loss, [list(p) for p in patterns], [rate], 0,
+    )
+    assert actual == pytest.approx([math.log(m) for m in masses], abs=1e-11)
+    kept = [(list(p), m) for p, m in zip(patterns, masses) if 0 in p and 1 in p]
+    normalizer = sum(m for _, m in kept)
+    conditional = _core.binary_character_scores(
+        *tree, gain, loss, [p for p, _ in kept], [rate], 1,
+    )
+    assert conditional == pytest.approx([math.log(m / normalizer) for _, m in kept], abs=1e-11)
+
+
+def test_mixture_branch_gradient_at_compensating_exposure_matches_normalized_clock():
+    # Every edge has exposure 0.3 even though t * category overflows.
+    extreme = ([-1, 0, 0, 0], [0., 1e308, 1e308, 1e308],
+               [1e308, 0., 0., 0.], [-1, 0, 1, 2], 0)
+    normal = ([-1, 0, 0, 0], [0., 1., 1., 1.], [1., 0., 0., 0.],
+              [-1, 0, 1, 2], 0)
+    columns = [[1, 0, 0], [1, 1, 0]]
+    expected, derivative = _core.binary_branch_gradient(
+        *normal, 0.2, 0.4, columns, [1.], 0,
+    )
+    actual, scaled = _core.binary_branch_gradient(
+        *extreme, 1e-309, 2e-309, columns, [2.], 0,
+    )
+    assert actual == pytest.approx(expected, abs=1e-11)
+    assert [v * 1e308 for v in scaled] == pytest.approx(derivative, abs=1e-11)
