@@ -9,3 +9,20 @@ This is a pragmatic conditioning guard, not a universal relative-error certifica
 ### Physical rate-time overflow
 
 The GTR wrapper normally evaluates the unit-expectation generator at dimensionless time r t. The product can overflow while both operands and the physical generator r Q remain representable. A mixed-rate chain can then have a finite slow bridge exponent r q_ij t; treating all negative eigenmodes as saturated returns the stationary distribution too early. On this exceptional finite-duration path evaluate the same nonnegative short-step Poisson series and repeated squaring using the physical generator and original duration. The common positive rate scale preserves eigenvectors, so the spectral fallback scales each eigenvalue before multiplying by duration. The ordinary dimensionless branch remains unchanged. A four-state nonuniform lumpable bridge independently verifies both directions of cross-group probability and row mass at two rates and two finite slow-mode exponents. This is a numerical representation boundary, not a newly validated scientific prior range.
+
+### Physical rate-time underflow
+
+A dimensionless product can also round to zero or to a low-precision
+subnormal while an individual physical exit rate still produces a
+representable transition. For example, a stationary mass of 10^-200,
+expected event rate 10^-200 and positive duration 10^-150 can yield a
+physical exit rate near 0.5, and a forward probability near 5×10^-151.
+Returning identity would lose that probability. Use the validated physical
+generator for finite positive durations when the dimensionless product
+is zero or subnormal as well as when it overflows. Exact duration zero
+still returns identity before this selection.
+
+The independent two-state oracle computes the change mass with expm1
+from the public physical generator; tests cover both zero and partially
+quantized subnormal dimensionless time, conserved rows and representable
+reverse probabilities. The ordinary normal dimensionless path is unchanged.

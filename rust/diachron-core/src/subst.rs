@@ -90,7 +90,7 @@ impl SubstModel for Gtr {
             return Mat::identity(n);
         }
         let scaled=duration*self.rate;
-        let data=if duration.is_finite() && duration>0.0 && scaled.is_infinite() {
+        let data=if duration.is_finite() && duration>0.0 && (scaled.is_infinite() || scaled==0.0 || scaled.is_subnormal()) {
             self.model.transition_physical(duration,&self.generator,self.rate)
         } else {
             self.model.transition(scaled)
@@ -395,4 +395,42 @@ mod tests {
         assert!(bad.is_empty(),"finite slow-mode exponent lost");
     }
 
+
+    #[test]
+    fn gtr_physical_transition_survives_dimensionless_time_underflow() {
+        let mut failures=Vec::new();
+        for (minor,rate,duration) in [
+            (1e-200,1e-200,1e-150),
+            (1e-170,1e-160,1e-170),
+            (1e-100,1e-200,2e-124),
+            (1e-100,1e-200,3e-124),
+            (1e-100,1e-200,9e-124),
+        ] {
+            let model=Gtr::new(vec![minor,1.0], &[0.,1.,1.,0.],rate)
+                .expect("representable physical generator");
+            let q=model.rate_matrix();
+            let a=q.at(0,1);
+            let b=q.at(1,0);
+            let tau=(a+b)*duration;
+            let exact=-(-tau).exp_m1()*(a/(a+b));
+            let got=model.transition(duration);
+            println!("minor={minor:e}, rate={rate:e}, duration={duration:e}, scaled={:e}, expected={exact:e}, got={:e}",
+                rate*duration,got.at(0,1));
+            assert!(exact>0.0 && exact.is_finite());
+            if (got.at(0,1)/exact-1.0).abs()>1e-12 {
+                failures.push((minor,rate,duration,exact,got.at(0,1)));
+            }
+            assert!(got.at(1,0)>=0.0 && got.at(1,0).is_finite());
+            let reverse=-(-tau).exp_m1()*(b/(a+b));
+            if reverse>0.0 && (got.at(1,0).to_bits().abs_diff(reverse.to_bits())>1) {
+                failures.push((minor,rate,duration,reverse,got.at(1,0)));
+            }
+            for i in 0..2 {
+                assert!((got.at(i,0)+got.at(i,1)-1.0).abs()<1e-14);
+            }
+            let zero=model.transition(0.0);
+            assert_eq!(zero.data,Mat::identity(2).data);
+        }
+        assert!(failures.is_empty(),"physical rate-time underflow: {failures:?}");
+    }
 }
