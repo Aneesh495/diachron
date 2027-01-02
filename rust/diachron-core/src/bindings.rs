@@ -450,39 +450,45 @@ fn run_native_chain(
     iterations: u64,
     thin: u64,
 ) -> PyResult<Vec<(u64, f64, f64, f64, f64)>> {
-    // Build the tree (branch lengths derived from heights).
+    // Reject malformed scientific inputs before constructing a target or
+    // entering the sampler. The same tree contract is used by pruning.
     let n = parent.len();
-    if height.len() != n || taxon.len() != n {
-        return Err(PyValueError::new_err("tree arrays length mismatch"));
+    if n == 0 || n > 10_000 || height.len() != n || taxon.len() != n {
+        return Err(PyValueError::new_err("invalid tree dimensions"));
     }
-    let mut tree = crate::tree::Tree::new();
-    for i in 0..n {
-        tree.nodes.push(crate::tree::Node {
-            parent: if parent[i] < 0 { None } else { Some(parent[i] as usize) },
-            children: Vec::new(),
-            branch_len: 0.0,
-            taxon: if taxon[i] < 0 { None } else { Some(taxon[i] as usize) },
-            height: height[i],
-        });
+    if !gain.is_finite() || gain <= 0.0 || !loss.is_finite() || loss <= 0.0
+        || !pop_size.is_finite() || pop_size <= 0.0
+    {
+        return Err(PyValueError::new_err("native chain requires positive finite rates and population"));
     }
-    for i in 0..n {
-        if let Some(p) = tree.nodes[i].parent {
-            if p >= n {
-                return Err(PyValueError::new_err("parent index out of range"));
-            }
-            tree.nodes[p].children.push(i);
+    let mut lengths = Vec::with_capacity(n);
+    for (node, &ancestor) in parent.iter().enumerate() {
+        if ancestor < 0 {
+            lengths.push(0.0);
+        } else {
+            let age = height.get(ancestor as usize)
+                .ok_or_else(|| PyValueError::new_err("parent index out of range"))?;
+            lengths.push(age - height[node]);
         }
     }
-    tree.root = root;
-    tree.set_branch_lengths_from_heights();
-
-    let cols: Vec<Vec<Option<usize>>> = columns
-        .iter()
-        .map(|c| c.iter().map(|&s| if s < 0 { None } else { Some(s as usize) }).collect())
+    let tree = build_tree(&parent, &lengths, &height, &taxon, root)?;
+    // The public sampler uses a binary labelled-tree coalescent target.
+    if tree.nodes.iter().any(|node| !node.children.is_empty() && node.children.len() != 2) {
+        return Err(PyValueError::new_err("native chain requires a binary rooted tree"));
+    }
+    let n_tips = tree.n_tips();
+    if columns.len().saturating_mul(n_tips) > 8_000_000 {
+        return Err(PyValueError::new_err("character block exceeds 8,000,000 cells"));
+    }
+    for col in &columns {
+        validate_character(col, n_tips, 2)?;
+    }
+    let cols: Vec<Vec<Option<usize>>> = columns.into_iter()
+        .map(|col| col.into_iter().map(|s| usize::try_from(s).ok()).collect())
         .collect();
     let target = crate::chain::Target { columns: cols, pop_size };
     let mut chain = crate::chain::NativeChain::new(tree, gain, loss, seed, target);
-    chain.run(warmup, iterations, thin);
+    chain.run_checked(warmup, iterations, thin).map_err(PyValueError::new_err)?;
     Ok(chain
         .draws
         .iter()
