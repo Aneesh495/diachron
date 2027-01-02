@@ -256,6 +256,17 @@ impl ReversibleModel {
 
     /// Transition matrix P(t) = U exp(Lambda t) U^{-1}, row-major.
     pub fn transition(&self, t: f64) -> Vec<f64> {
+        self.transition_with_generator(t, &self.generator, 1.0)
+    }
+
+    /// Use the already validated physical generator when the dimensionless
+    /// rate-time product cannot be represented. The eigenvectors are
+    /// invariant under a common positive rate scale.
+    pub(crate) fn transition_physical(&self, duration: f64, q: &Mat, rate: f64) -> Vec<f64> {
+        self.transition_with_generator(duration, q, rate)
+    }
+
+    fn transition_with_generator(&self, t: f64, generator: &Mat, eigen_scale: f64) -> Vec<f64> {
         let n = self.n;
         if t == 0.0 {
             return Mat::identity(n).data;
@@ -264,8 +275,8 @@ impl ReversibleModel {
         // mixed-rate path would otherwise square hundreds of times when
         // one stationary state is extremely rare.
         if n==2 && t.is_finite() && t>=0.0 {
-            let a=self.generator.at(0,1);
-            let b=self.generator.at(1,0);
+            let a=generator.at(0,1);
+            let b=generator.at(1,0);
             if a.is_finite() && b.is_finite() && a>=0.0 && b>=0.0 {
                 let scale=a.max(b);
                 if scale==0.0 {return Mat::identity(n).data;}
@@ -287,7 +298,7 @@ impl ReversibleModel {
         // P = exp(-tau) sum_k tau^k/k! (I + Q/lambda)^k.
         // Retain at least n-1 terms (all possible shortest paths), plus
         // a conservative tail for tau <= 0.01. All terms are nonnegative.
-        let lambda=(0..n).map(|i| -self.generator.at(i,i)).fold(0.0_f64,f64::max);
+        let lambda=(0..n).map(|i| -generator.at(i,i)).fold(0.0_f64,f64::max);
         let tau=lambda*t;
         // When a connected generator mixes fast and very slow edges,
         // the small spectral modes can be below the precision of its fast
@@ -296,7 +307,7 @@ impl ReversibleModel {
         // one-ulp mass error is not amplified by hundreds of squarings.
         let min_edge=(0..n).flat_map(|i| (0..n).map(move |j| (i,j)))
             .filter(|(i,j)| i!=j)
-            .map(|(i,j)| self.generator.at(i,j))
+            .map(|(i,j)| generator.at(i,j))
             .filter(|&r| r>0.0)
             .fold(f64::INFINITY,f64::min);
         let mixed=min_edge/lambda < 1e-10;
@@ -312,7 +323,7 @@ impl ReversibleModel {
             let mut jump=Mat::identity(n);
             for i in 0..n {
                 for j in 0..n {
-                    let entry=jump.at(i,j)+self.generator.at(i,j)/lambda;
+                    let entry=jump.at(i,j)+generator.at(i,j)/lambda;
                     jump.set(i,j,entry.max(0.0));
                 }
             }
@@ -351,7 +362,7 @@ impl ReversibleModel {
             return result.data;
         }
         let exp_lambda: Vec<f64> = self.eigvals.iter().map(|&l| {
-            if l >= 0.0 { 1.0 } else { (l * t).exp() }
+            if l >= 0.0 { 1.0 } else { (l * eigen_scale * t).exp() }
         }).collect();
         // P = U * diag(exp_lambda) * U_inv.
         let mut p = vec![0.0; n * n];

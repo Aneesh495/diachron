@@ -89,7 +89,12 @@ impl SubstModel for Gtr {
         if duration == 0.0 {
             return Mat::identity(n);
         }
-        let data = self.model.transition(duration * self.rate);
+        let scaled=duration*self.rate;
+        let data=if duration.is_finite() && duration>0.0 && scaled.is_infinite() {
+            self.model.transition_physical(duration,&self.generator,self.rate)
+        } else {
+            self.model.transition(scaled)
+        };
         let rows = data
             .chunks_exact(n)
             .map(<[f64]>::to_vec)
@@ -358,4 +363,36 @@ mod tests {
             assert!((acc - pi[j]).abs() < 1e-10);
         }
     }
+    #[test]
+    fn gtr_physical_slow_bridge_survives_dimensionless_time_overflow() {
+        let mut bad=Vec::new();
+        for pi in [vec![0.1,0.2,0.3,0.4],vec![0.2,0.3,0.1,0.4]] {
+            let epsilon=1e-310;
+            let exchange=[0.,1.,epsilon,epsilon, 1.,0.,epsilon,epsilon,
+                epsilon,epsilon,0.,1., epsilon,epsilon,1.,0.];
+            for rate in [1e150,1e200] {
+                let model=Gtr::new(pi.clone(), &exchange, rate).expect("finite physical generator");
+                let q=model.rate_matrix();
+                let c=q.at(0,2)/pi[2];
+                let pa=pi[0]+pi[1]; let pb=pi[2]+pi[3];
+                for ct in [0.5_f64,2.0] {
+                    let duration=ct/c;
+                    assert!(duration.is_finite() && (duration*rate).is_infinite());
+                    let p=model.transition(duration);
+                    let change=-(-ct).exp_m1();
+                    for i in 0..4 {
+                        let observed=if i<2 {p.at(i,2)+p.at(i,3)} else {p.at(i,0)+p.at(i,1)};
+                        let expected=if i<2 {pb*change} else {pa*change};
+                        if !observed.is_finite() || (observed-expected).abs()>1e-8 {
+                            bad.push((rate,ct,i,observed,expected));
+                        }
+                        assert!(((0..4).map(|j|p.at(i,j)).sum::<f64>()-1.0).abs()<1e-8);
+                    }
+                }
+            }
+        }
+        println!("physical slow-bridge errors: {bad:?}");
+        assert!(bad.is_empty(),"finite slow-mode exponent lost");
+    }
+
 }
