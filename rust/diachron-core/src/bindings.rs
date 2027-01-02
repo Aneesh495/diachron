@@ -78,8 +78,9 @@ fn build_tree(
 fn make_model(kind: &str, params: &[f64]) -> PyResult<Box<dyn SubstModel>> {
     match kind {
         "binary" => {
+            // The transition kernel scales each finite rate before summing.
+            // Their unscaled sum need not itself fit in f64.
             if params.len() != 2 || params.iter().any(|r| !r.is_finite() || *r <= 0.0)
-                || !(params[0] + params[1]).is_finite()
             {
                 return Err(PyValueError::new_err("binary model needs two positive, finite rates"));
             }

@@ -80,3 +80,30 @@ def test_gtr_thin_branch_two_hop_likelihood_retains_mass():
     expected = math.log(0.5 * 0.75**2 * t**2)
     print(f"GTR thin two-hop log likelihood: {value}, expected {expected}")
     assert abs(value - expected) < 1e-10
+
+
+def test_binary_binding_accepts_finite_rates_with_overflowing_sum():
+    import math
+
+    t = 1e-308
+    tree = ([-1, 0, 0], [0.0, t, t], [t, 0.0, 0.0], [-1, 0, 1], 0)
+    for gain, loss in [(1e308, 1e308), (1.5e308, 0.8e308), (0.8e308, 1.5e308)]:
+        rate_scale = max(gain, loss)
+        total_scaled = gain / rate_scale + loss / rate_scale
+        mass = (gain / rate_scale) / total_scaled * -math.expm1(-rate_scale * t * total_scaled)
+        expected = math.log(mass)
+        observed = _core.char_log_likelihood(*tree, "binary", [gain, loss], [1, -1], [1.0, 0.0])
+        block = _core.block_log_likelihood(
+            *tree, "binary", [gain, loss], [[1, -1], [1, -1]], [1.0, 0.0]
+        )
+        assert abs(observed - expected) < 1e-12
+        assert abs(block - 2 * expected) < 1e-12
+
+
+def test_binary_binding_still_rejects_invalid_individual_rates():
+    import pytest
+
+    tree = ([-1, 0, 0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0], [-1, 0, 1], 0)
+    for rates in ([0.0, 1.0], [-1.0, 1.0], [float("inf"), 1.0], [1.0, float("nan")]):
+        with pytest.raises(ValueError, match="positive, finite rates"):
+            _core.char_log_likelihood(*tree, "binary", rates, [1, -1], [1.0, 0.0])
