@@ -16,7 +16,7 @@
 
 use crate::pruning::log_likelihood_block;
 use crate::rng::Rng;
-use crate::subst::BinaryGainLoss;
+use crate::subst::{BinaryGainLoss, SubstModel};
 use crate::tree::Tree;
 
 /// Target density pieces and data needed to score a state.
@@ -70,26 +70,25 @@ impl NativeChain {
         chain
     }
 
-    fn root_prior(&self) -> [f64; 2] {
-        let z = self.gain + self.loss;
-        [self.loss / z, self.gain / z]
-    }
-
     /// Unnormalized log posterior of the current state.
     fn evaluate(&self) -> f64 {
-        if self.gain <= 0.0 || self.loss <= 0.0 {
+        if !self.gain.is_finite() || self.gain <= 0.0 || !self.loss.is_finite() || self.loss <= 0.0 {
             return f64::NEG_INFINITY;
         }
-        if !self.tree.times_valid() {
+        if !self.tree.times_valid() || self.tree.nodes.iter().any(|node| {
+            !node.height.is_finite() || node.height < 0.0 ||
+            !node.branch_len.is_finite() || node.branch_len < 0.0
+        }) {
             return f64::NEG_INFINITY;
         }
         let model = BinaryGainLoss::new(self.gain, self.loss);
-        let prior = self.root_prior();
+        let prior = model.stationary();
         let ll = log_likelihood_block(&self.tree, &model, &self.target.columns, &prior);
         if !ll.is_finite() {
             return f64::NEG_INFINITY;
         }
-        ll + self.coalescent_log_prior() + self.rate_log_prior()
+        let posterior = ll + self.coalescent_log_prior() + self.rate_log_prior();
+        if posterior.is_finite() { posterior } else { f64::NEG_INFINITY }
     }
 
     fn rate_log_prior(&self) -> f64 {
@@ -350,7 +349,15 @@ impl NativeChain {
 
     /// Run warmup (with adaptation) then sampling, recording thinned draws.
     pub fn run(&mut self, warmup: u64, iterations: u64, thin: u64) {
-        for it in 0..(warmup + iterations) {
+        self.run_checked(warmup, iterations, thin).expect("invalid native chain run");
+    }
+
+    /// A checked entrypoint for callers that must not emit invalid draws.
+    pub fn run_checked(&mut self, warmup: u64, iterations: u64, thin: u64) -> Result<(), &'static str> {
+        if thin == 0 { return Err("native chain thinning must be positive"); }
+        let total = warmup.checked_add(iterations).ok_or("native chain iteration count overflows")?;
+        if !self.log_post.is_finite() { return Err("native chain initial posterior is not finite"); }
+        for it in 0..total {
             self.step();
             if it < warmup && self.proposals % 100 == 0 {
                 self.adapt();
@@ -365,6 +372,7 @@ impl NativeChain {
                 });
             }
         }
+        Ok(())
     }
 
     fn adapt(&mut self) {

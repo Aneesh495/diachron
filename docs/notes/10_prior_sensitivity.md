@@ -55,3 +55,26 @@ binding additionally checks the complete first-step posterior (with a scalar
 rate proposal, no observed columns and explicit exponential rate priors).
 This verifies a bounded density contract, not convergence or calibrated
 historical date accuracy.
+
+
+### Native sampling input and initialization contract
+
+The native labelled-tree sampler is defined for a rooted binary topology
+with unique tip indices, finite nonnegative times and edge durations, a
+positive finite population scale and gain/loss rates, and binary observed
+characters (negative values represent missing observations). Tree arrays
+are validated by the same structural checker as the likelihood binding.
+Thinning must be positive and the total warmup-plus-sampling count must
+fit the iteration counter. The initial log posterior must be finite;
+otherwise a returned chain would be an invalid numerical sample rather
+than evidence about a posterior. The checked entrypoint rejects this case
+before any proposal. Proposals that leave the finite valid target are
+rejected rather than retaining invalid numerical state. These checks
+are input/initialization guarantees, not convergence diagnostics.
+
+The public Python binding is exercised with malformed topology, nonfinite
+ages, inverted edges, invalid or short character columns, invalid rates
+and population, zero thinning and overflowing iteration count. A zero-time
+tree with contradictory observed tip states has zero likelihood and must
+not produce a draw from a nonfinite initial posterior. Existing seeded
+valid chains remain tested separately; reproducibility is not convergence.
